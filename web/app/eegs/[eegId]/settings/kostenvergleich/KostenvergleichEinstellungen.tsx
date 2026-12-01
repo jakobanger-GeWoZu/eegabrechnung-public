@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { KVRegeln, KVTarif } from "@/lib/kostenvergleich";
-import { ct, eur } from "@/lib/kostenvergleich";
+import { ct, eur, quartale } from "@/lib/kostenvergleich";
+import EControlZugang from "./EControlZugang";
 
 interface TarifZeile {
   id: string; netzbetreiber: string; gueltig_ab: string; quelle: "econtrol" | "manuell"; plz: string;
@@ -12,7 +13,7 @@ interface Einstellungen {
   einstellungen: { portal_enabled: boolean; netz_reduktion_pct: number | null; elektrizitaetsabgabe_befreit: boolean | null; foerderbeitrag_befreit: boolean | null };
   abgeleitet: KVRegeln; wirksam: KVRegeln; gemeinschaft_typ: string; share_type: string;
   tarife: TarifZeile[];
-  econtrol: { konfiguriert: boolean; testumgebung: boolean; abrufe: { monat: string; anzahl: number }[] };
+  econtrol: { konfiguriert: boolean; testumgebung: boolean; quelle: string; abrufe: { monat: string; anzahl: number }[] };
 }
 interface Produkt { id: number; name: string; marke: string; ct_kwh: number; grund_eur_jahr: number; brutto_jahr_eur: number }
 interface Vorschau {
@@ -22,6 +23,8 @@ interface Vorschau {
   netz_abgaben: Record<string, number>;
   bezug_produkte: Produkt[]; einspeise_produkte: Produkt[];
   vorschlag_bezug_id: number; vorschlag_einspeisung_id: number; testumgebung: boolean;
+  markt: { anzahl: number; min_name: string; min_marke: string; min_ct_kwh: number; min_grund_eur_jahr: number; avg_ct_kwh: number; avg_grund_eur_jahr: number };
+  markt_einspeise_max_ct_kwh: number; markt_einspeise_avg_ct_kwh: number;
 }
 
 const LEER: KVTarif = {
@@ -29,7 +32,7 @@ const LEER: KVTarif = {
   elektrizitaetsabgabe_ct_kwh: 0, foerderbeitrag_ct_kwh: 0, foerderpauschale_eur_jahr: 0, sonstige_abgaben_pct: 0, ust_pct: 20,
   einspeise_ct_kwh: 0,
 };
-const FELDER: { key: keyof KVTarif | "weitere_abgaben_ct_kwh" | "weitere_abgaben_eur_jahr"; label: string }[] = [
+const FELDER: { key: keyof KVTarif; label: string }[] = [
   { key: "netz_arbeit_ct_kwh", label: "Netznutzungsentgelt, Arbeitspreis (ct/kWh)" },
   { key: "netz_verlust_ct_kwh", label: "Netzverlustentgelt (ct/kWh)" },
   { key: "netz_fix_eur_jahr", label: "Netz fix: Grundpauschale + Messentgelt (€/Jahr)" },
@@ -37,12 +40,18 @@ const FELDER: { key: keyof KVTarif | "weitere_abgaben_ct_kwh" | "weitere_abgaben
   { key: "foerderbeitrag_ct_kwh", label: "Erneuerbaren-Förderbeitrag (ct/kWh)" },
   { key: "foerderpauschale_eur_jahr", label: "Erneuerbaren-Förderpauschale (€/Jahr)" },
   { key: "weitere_abgaben_ct_kwh", label: "Weitere Abgaben (ct/kWh)" },
-  { key: "weitere_abgaben_eur_jahr", label: "Weitere Abgaben (€/Jahr)" },
+  { key: "weitere_abgaben_eur_jahr", label: "Weitere fixe Abgaben, z. B. Grundanteil Förderbeitrag (€/Jahr)" },
   { key: "sonstige_abgaben_pct", label: "Gebrauchsabgabe o. ä. (% auf Energie + Netz)" },
   { key: "ust_pct", label: "Umsatzsteuer (%)" },
   { key: "lieferant_ct_kwh", label: "Richtwert Lieferant: Energiepreis (ct/kWh)" },
   { key: "lieferant_grund_eur_jahr", label: "Richtwert Lieferant: Grundpreis (€/Jahr)" },
   { key: "einspeise_ct_kwh", label: "Richtwert Einspeisevergütung (ct/kWh)" },
+  { key: "markt_min_ct_kwh", label: "Günstigstes Angebot: Energiepreis (ct/kWh, optional)" },
+  { key: "markt_min_grund_eur_jahr", label: "Günstigstes Angebot: Grundpreis (€/Jahr, optional)" },
+  { key: "markt_avg_ct_kwh", label: "Durchschnitt aller Angebote: Energiepreis (ct/kWh, optional)" },
+  { key: "markt_avg_grund_eur_jahr", label: "Durchschnitt aller Angebote: Grundpreis (€/Jahr, optional)" },
+  { key: "markt_einspeise_max_ct_kwh", label: "Höchste Einspeisevergütung am Markt (ct/kWh, optional)" },
+  { key: "markt_einspeise_avg_ct_kwh", label: "Durchschnittliche Einspeisevergütung (ct/kWh, optional)" },
 ];
 
 async function api(path: string, init?: RequestInit) {
@@ -192,14 +201,16 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
         {isAdmin && <button onClick={regelnSpeichern} className="mt-4 rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700">Speichern</button>}
       </section>
 
+      {isAdmin && <EControlZugang eegId={eegId} onGeaendert={laden} />}
+
       <section className={card}>
         <h2 className="text-base font-semibold text-slate-900">Werte aus dem E-Control-Tarifkalkulator</h2>
         {!d.econtrol.konfiguriert ? (
-          <p className="mt-2 text-sm text-slate-600">Nicht eingerichtet. Am Server in der <code>.env</code> ECONTROL_RC_URL, ECONTROL_RC_USER und ECONTROL_RC_PASSWORD setzen. Bis dahin Werte unten von Hand eintragen.</p>
+          <p className="mt-2 text-sm text-slate-600">Noch kein Zugang eingerichtet (siehe oben). Bis dahin Werte unten von Hand eintragen.</p>
         ) : (
           <>
             {d.econtrol.testumgebung && (
-              <p className="mt-2 rounded bg-amber-50 px-3 py-2 text-sm text-amber-800">Testumgebung (api-dev): Die Daten sind Testdaten von E-Control und für echte Aussagen nicht geeignet.</p>
+              <p className="mt-2 rounded bg-amber-50 px-3 py-2 text-sm text-amber-800">Testumgebung (api-dev): E-Control sagt nicht zu, dass die Daten dort aktuell und vollständig sind. Vor dem Übernehmen mit dem öffentlichen Tarifkalkulator vergleichen.</p>
             )}
             <div className="mt-4 flex flex-wrap items-end gap-3">
               <label className="text-sm text-slate-700">PLZ<input className={inp + " w-24"} value={ecPlz} onChange={(e) => setEcPlz(e.target.value)} maxLength={4} /></label>
@@ -226,6 +237,13 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
                     {(vs.netz_abgaben.weitere_abgaben_ct_kwh || vs.netz_abgaben.weitere_abgaben_eur_jahr) ? (
                       <tr><td className="py-1">Weitere Abgaben</td><td className="text-right">{ct(vs.netz_abgaben.weitere_abgaben_ct_kwh)} + {eur(vs.netz_abgaben.weitere_abgaben_eur_jahr)}/Jahr</td></tr>
                     ) : null}
+                    {vs.markt.anzahl > 0 && <>
+                      <tr><td className="py-1">Günstigstes Angebot im Netzgebiet ({vs.markt.min_marke}: {vs.markt.min_name})</td><td className="text-right">{ct(vs.markt.min_ct_kwh)} + {eur(vs.markt.min_grund_eur_jahr)}/Jahr</td></tr>
+                      <tr><td className="py-1">Durchschnitt aller {vs.markt.anzahl} Angebote mit festem Preis</td><td className="text-right">{ct(vs.markt.avg_ct_kwh)} + {eur(vs.markt.avg_grund_eur_jahr)}/Jahr</td></tr>
+                    </>}
+                    {vs.markt_einspeise_max_ct_kwh > 0 && (
+                      <tr><td className="py-1">Einspeisung am Markt: höchste / durchschnittliche Vergütung</td><td className="text-right">{ct(vs.markt_einspeise_max_ct_kwh)} / {ct(vs.markt_einspeise_avg_ct_kwh)}</td></tr>
+                    )}
                     <tr className="text-slate-500"><td className="py-1">Netz + Abgaben brutto bei {vs.netz_abgaben.verbrauch_kwh} kWh laut Tarifkalkulator</td><td className="text-right">{eur(vs.netz_abgaben.brutto_jahr_eur)}/Jahr</td></tr>
                   </tbody>
                 </table>
@@ -249,10 +267,20 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
                 <p className="text-xs text-slate-500">Datenquelle: E-Control Tarifkalkulator. Die Schnittstelle kennt kein „Standardprodukt“; vorgeschlagen wird das günstigste Bezugsprodukt bzw. die höchste Einspeisevergütung der Marke des örtlichen Versorgers.</p>
               </div>
             )}
-            {d.econtrol.abrufe.length > 0 && (
-              <p className="mt-4 text-xs text-slate-500">Abrufe der Schnittstelle (für die quartalsweise Meldung an E-Control): {d.econtrol.abrufe.map((a) => `${a.monat}: ${a.anzahl}`).join(" · ")}</p>
-            )}
           </>
+        )}
+        {d.econtrol.abrufe.length > 0 && (
+          <div className="mt-4">
+            <h3 className="text-sm font-semibold text-slate-800">Abrufe je Quartal (Meldung an E-Control)</h3>
+            <table className="mt-1 text-sm">
+              <tbody>
+                {quartale(d.econtrol.abrufe).map((q) => (
+                  <tr key={q.quartal}><td className="pr-6 py-0.5">{q.quartal}</td><td className="text-right">{q.anzahl}</td></tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="mt-1 text-xs text-slate-500">Alle Abrufe dieser Organisation (alle EEGs), gezählt je Aufruf der Schnittstelle.</p>
+          </div>
         )}
       </section>
 
@@ -261,7 +289,7 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
         {d.tarife.length === 0 ? <p className="mt-2 text-sm text-slate-600">Noch keine. Ohne Referenzwerte rechnet der Vergleich nicht.</p> : (
           <div className="mt-3 overflow-x-auto">
             <table className="w-full min-w-[640px] text-sm">
-              <thead><tr className="text-left text-xs text-slate-500"><th className="py-1">Gültig ab</th><th>Netzbetreiber</th><th>Quelle</th><th className="text-right">Netz Arbeit</th><th className="text-right">Lieferant</th><th className="text-right">Einspeisung</th><th /></tr></thead>
+              <thead><tr className="text-left text-xs text-slate-500"><th className="py-1">Gültig ab</th><th>Netzbetreiber</th><th>Quelle</th><th className="text-right">Netz Arbeit</th><th className="text-right">Lieferant</th><th className="text-right">Einspeisung</th><th className="text-right">Markt (günstigst / Ø)</th><th /></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {d.tarife.map((z) => (
                   <tr key={z.id}>
@@ -271,6 +299,7 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
                     <td className="text-right">{ct(z.tarif.netz_arbeit_ct_kwh)}</td>
                     <td className="text-right" title={`${z.lieferant_name} ${z.produkt_name}`}>{ct(z.tarif.lieferant_ct_kwh)}</td>
                     <td className="text-right">{ct(z.tarif.einspeise_ct_kwh)}</td>
+                    <td className="text-right">{z.tarif.markt_min_ct_kwh ? `${ct(z.tarif.markt_min_ct_kwh)} / ${ct(z.tarif.markt_avg_ct_kwh ?? 0)}` : "–"}</td>
                     <td className="whitespace-nowrap text-right">
                       {isAdmin && <>
                         <button onClick={() => bearbeiten(z)} className="text-blue-600 hover:underline">als Vorlage</button>{" · "}

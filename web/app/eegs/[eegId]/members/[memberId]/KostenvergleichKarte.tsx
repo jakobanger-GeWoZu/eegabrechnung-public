@@ -50,7 +50,8 @@ export default function KostenvergleichKarte({ eegId, memberId }: { eegId: strin
           <h2 className="text-base font-semibold text-slate-900">Kostenvergleich mit und ohne EEG</h2>
           <p className="text-xs text-slate-500 mt-0.5">
             Was Lieferant, Netzbetreiber und EEG verrechnen sollten, und was es ohne EEG gekostet hätte. Referenzwerte unter{" "}
-            <Link href={`/eegs/${eegId}/settings/kostenvergleich`} className="underline">Einstellungen › Kostenvergleich</Link>.
+            <Link href={`/eegs/${eegId}/settings/kostenvergleich`} className="underline">Einstellungen › Kostenvergleich</Link>. Summe aller Mitglieder:{" "}
+            <Link href={`/eegs/${eegId}/kostenvergleich`} className="underline">Ersparnis der Gemeinschaft</Link>.
           </p>
         </div>
         {!data && (

@@ -5,8 +5,54 @@
 
 import { Fragment, useState } from "react";
 import {
-  KVAntwort, KVKosten, KVVertrag, ECONTROL_HAFTUNG, eur, kwh, ct, monatName,
+  KVAntwort, KVKosten, KVVertrag, KVVariante, KVSpanne, ECONTROL_HAFTUNG, VARIANTE_KURZ, eur, kwh, ct, monatName,
 } from "@/lib/kostenvergleich";
+
+// Schwankungsbreite: Vorteil durch die EEG gegenüber verschiedenen Vergleichstarifen.
+export function SpanneAnzeige({ varianten, spanne, erzeuger, verbraucher, wir }: {
+  varianten: KVVariante[]; spanne?: KVSpanne; erzeuger: boolean; verbraucher: boolean; wir?: boolean;
+}) {
+  if (varianten.length === 0) return null;
+  const nurEine = !spanne || spanne.min_vorteil_eur === spanne.max_vorteil_eur;
+  return (
+    <section className="space-y-3">
+      <h3 className="text-base font-semibold text-slate-900">Schwankungsbreite je nach Vergleichstarif</h3>
+      {spanne && !nurEine && (
+        <p className="rounded-lg bg-emerald-50 px-4 py-3 text-sm text-slate-800">
+          {wir ? "Vorteil der Mitglieder" : "Ihr Vorteil"} durch die EEG liegt je nach Vergleichstarif zwischen{" "}
+          <strong>{eur(spanne.min_vorteil_eur)}</strong> ({VARIANTE_KURZ[spanne.min_key] ?? spanne.min_key}) und{" "}
+          <strong>{eur(spanne.max_vorteil_eur)}</strong> ({VARIANTE_KURZ[spanne.max_key] ?? spanne.max_key}).
+        </p>
+      )}
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[520px] text-sm">
+          <thead>
+            <tr className="text-left text-xs text-slate-500">
+              <th className="py-1 font-medium">Verglichen mit</th>
+              {verbraucher && <><th className="py-1 text-right font-medium">ohne EEG</th><th className="py-1 text-right font-medium">mit EEG</th><th className="py-1 text-right font-medium">Ersparnis</th></>}
+              {erzeuger && <th className="py-1 text-right font-medium">Mehrerlös</th>}
+              <th className="py-1 text-right font-medium">Vorteil</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {varianten.map((v) => (
+              <tr key={v.key} className={v.vollstaendig ? "" : "text-slate-400"}>
+                <td className="py-1">{v.label}{!v.vollstaendig && " (nicht für alle Monate)"}</td>
+                {verbraucher && <><td className="text-right">{eur(v.bezug_ohne_eeg_eur)}</td><td className="text-right">{eur(v.bezug_mit_eeg_eur)}</td><td className="text-right">{eur(v.ersparnis_eur)}</td></>}
+                {erzeuger && <td className="text-right">{eur(v.mehrerloes_eur)}</td>}
+                <td className="text-right font-semibold">{eur(v.vorteil_eur)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-xs text-slate-500">
+        Durchschnitt und günstigstes Angebot: alle Produkte mit festem Preis im Netzgebiet laut Tarifkalkulator (Haushalt, 3.500 kWh;
+        bei der Einspeisung die höchste bzw. durchschnittliche Vergütung). Je günstiger der Vergleichstarif, desto kleiner die Ersparnis.
+      </p>
+    </section>
+  );
+}
 
 const FARBEN = {
   lieferant: "bg-orange-200 border-orange-400",
@@ -200,6 +246,8 @@ export default function KostenvergleichAnsicht({
               Insgesamt {s.vorteil_eur >= 0 ? "Vorteil" : "Nachteil"} durch die EEG: <strong>{eur(Math.abs(s.vorteil_eur))}</strong>
             </p>
           )}
+
+          <SpanneAnzeige varianten={data.varianten ?? []} spanne={data.spanne} erzeuger={data.erzeuger} verbraucher={data.verbraucher} />
 
           <section>
             <h3 className="mb-2 text-base font-semibold text-slate-900">Je Monat</h3>

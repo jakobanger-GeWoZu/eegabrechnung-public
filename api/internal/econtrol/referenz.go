@@ -193,6 +193,57 @@ func EinspeiseProdukte(r *ProductsRating, kwh float64, brandID int64) []Produkt 
 			CtKwh: math.Round(-p.Energy.EnergyRateTotal/kwh*10000) / 10000, GrundEurJahr: math.Round(p.Energy.BaseRate) / 100,
 			BruttoJahrEur: math.Round(-p.AnnualGrossRate) / 100, Link: link(p)})
 	}
+	if len(out) == 0 && brandID != 0 {
+		// Der örtliche Versorger hat kein rechenbares Einspeiseprodukt: alle Anbieter zeigen.
+		return EinspeiseProdukte(r, kwh, 0)
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].CtKwh > out[j].CtKwh })
 	return out
+}
+
+// Marktspanne: günstigstes und durchschnittliches rechenbares Bezugsprodukt aller
+// Anbieter im Netzgebiet, für die Schwankungsbreite der Ersparnis.
+type Marktspanne struct {
+	Anzahl          int     `json:"anzahl"`
+	MinName         string  `json:"min_name"`
+	MinMarke        string  `json:"min_marke"`
+	MinCtKwh        float64 `json:"min_ct_kwh"`
+	MinGrundEurJahr float64 `json:"min_grund_eur_jahr"`
+	AvgCtKwh        float64 `json:"avg_ct_kwh"`
+	AvgGrundEurJahr float64 `json:"avg_grund_eur_jahr"`
+}
+
+// MarktspanneBezug aus allen Bezugsprodukten (sortiert wie BezugsProdukte, günstigstes
+// zuerst). Durchschnitt = arithmetisches Mittel von Arbeits- und Grundpreis.
+func MarktspanneBezug(alle []Produkt) Marktspanne {
+	m := Marktspanne{Anzahl: len(alle)}
+	if len(alle) == 0 {
+		return m
+	}
+	m.MinName, m.MinMarke, m.MinCtKwh, m.MinGrundEurJahr = alle[0].Name, alle[0].Marke, alle[0].CtKwh, alle[0].GrundEurJahr
+	var ct, grund float64
+	for _, p := range alle {
+		ct += p.CtKwh
+		grund += p.GrundEurJahr
+	}
+	n := float64(len(alle))
+	m.AvgCtKwh = math.Round(ct/n*10000) / 10000
+	m.AvgGrundEurJahr = math.Round(grund/n*100) / 100
+	return m
+}
+
+// MarktspanneEinspeisung: höchste und durchschnittliche Vergütung (ct/kWh) aller
+// rechenbaren Einspeiseprodukte im Netzgebiet.
+func MarktspanneEinspeisung(alle []Produkt) (maxCt, avgCt float64) {
+	if len(alle) == 0 {
+		return 0, 0
+	}
+	var sum float64
+	for _, p := range alle {
+		sum += p.CtKwh
+		if p.CtKwh > maxCt {
+			maxCt = p.CtKwh
+		}
+	}
+	return maxCt, math.Round(sum/float64(len(alle))*10000) / 10000
 }

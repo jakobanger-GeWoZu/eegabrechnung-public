@@ -24,6 +24,8 @@ export interface KVTarif {
   elektrizitaetsabgabe_ct_kwh: number; foerderbeitrag_ct_kwh: number; foerderpauschale_eur_jahr: number;
   sonstige_abgaben_pct: number; ust_pct: number; einspeise_ct_kwh: number;
   weitere_abgaben_ct_kwh?: number; weitere_abgaben_eur_jahr?: number;
+  markt_min_ct_kwh?: number; markt_min_grund_eur_jahr?: number; markt_avg_ct_kwh?: number; markt_avg_grund_eur_jahr?: number;
+  markt_einspeise_max_ct_kwh?: number; markt_einspeise_avg_ct_kwh?: number;
 }
 export interface KVVertrag {
   lieferant_name: string; produkt_name: string;
@@ -39,6 +41,43 @@ export interface KVAntwort {
   einspeisung: { quelle: "mitglied" | "richtwert" | "fehlt"; ct_kwh: number };
   tarife: { id: string; quelle: string; gueltig_ab: string; netzbetreiber: string; abgerufen_am?: string; tarif: KVTarif }[];
   vertrag: KVVertrag; plz: string; netzbetreiber: string[]; datenquelle_econtrol: boolean; hinweise: string[];
+  varianten: KVVariante[]; spanne?: KVSpanne;
+}
+
+// Ergebnis mit anderen Lieferanten-/Einspeisepreisen (Schwankungsbreite).
+export interface KVVariante {
+  key: "vertrag" | "landesversorger" | "durchschnitt" | "guenstigster" | "gerechnet";
+  label: string; vollstaendig: boolean;
+  bezug_ohne_eeg_eur: number; bezug_mit_eeg_eur: number; ersparnis_eur: number; mehrerloes_eur: number; vorteil_eur: number;
+}
+export interface KVSpanne { min_vorteil_eur: number; max_vorteil_eur: number; min_key: string; max_key: string }
+
+export interface KVGesamt {
+  jahr: number; anzahl_gerechnet: number; summe: KVErgebnis; summe_mengen: KVMengen;
+  mitglieder: { member_id: string; mitglieds_nr: string; name: string; verbraucher: boolean; erzeuger: boolean; gerechnet: boolean;
+    vorteil_eur: number; varianten: Record<string, number> }[];
+  varianten: KVVariante[]; spanne?: KVSpanne; datenquelle_econtrol: boolean; hinweise: string[];
+}
+
+export interface KVZugang {
+  konfiguriert: boolean; quelle: "einstellungen" | "server" | ""; umgebung: "test" | "produktiv" | "";
+  benutzer: string; passwort_gesetzt: boolean; geaendert_am?: string; server_zugang: boolean;
+}
+
+// Kurzbezeichnungen der Varianten für Tabellen.
+export const VARIANTE_KURZ: Record<string, string> = {
+  vertrag: "Eigener Vertrag", landesversorger: "Landesversorger", durchschnitt: "Durchschnitt", guenstigster: "Günstigstes Angebot",
+  gerechnet: "Wie gerechnet",
+};
+
+// Quartale aus Monatszählern (YYYY-MM → YYYY Qn), neueste zuerst.
+export function quartale(abrufe: { monat: string; anzahl: number }[]): { quartal: string; anzahl: number }[] {
+  const m = new Map<string, number>();
+  for (const a of abrufe) {
+    const q = `${a.monat.slice(0, 4)} Q${Math.floor((Number(a.monat.slice(5, 7)) - 1) / 3) + 1}`;
+    m.set(q, (m.get(q) ?? 0) + a.anzahl);
+  }
+  return [...m.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([quartal, anzahl]) => ({ quartal, anzahl }));
 }
 
 export const eur = (v: number) =>

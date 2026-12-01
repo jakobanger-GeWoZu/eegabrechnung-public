@@ -33,6 +33,15 @@ type Tarif struct {
 	UStPct         float64 `json:"ust_pct"`
 	// Einspeisung: Preis, den ein Abnehmer (Lieferant, OeMAG) für Überschuss zahlt.
 	EinspeiseCtKwh float64 `json:"einspeise_ct_kwh"`
+	// Marktspanne für die Schwankungsbreite der Ersparnis (0 = unbekannt): günstigstes
+	// und durchschnittliches rechenbares Produkt aller Anbieter im Netzgebiet.
+	MarktMinCtKwh    float64 `json:"markt_min_ct_kwh"`
+	MarktMinGrundEur float64 `json:"markt_min_grund_eur_jahr"`
+	MarktAvgCtKwh    float64 `json:"markt_avg_ct_kwh"`
+	MarktAvgGrundEur float64 `json:"markt_avg_grund_eur_jahr"`
+	// Einspeisung: höchste und durchschnittliche Vergütung im Netzgebiet (0 = unbekannt).
+	MarktEinspMaxCtKwh float64 `json:"markt_einspeise_max_ct_kwh"`
+	MarktEinspAvgCtKwh float64 `json:"markt_einspeise_avg_ct_kwh"`
 }
 
 // Regeln beschreiben, was für den EEG-Anteil anders ist.

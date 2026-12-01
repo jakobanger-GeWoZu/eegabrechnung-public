@@ -23,7 +23,8 @@ export default async function KostenvergleichSettingsPage({ params }: Props) {
         <h1 className="mt-2 text-xl font-semibold text-slate-900">Kostenvergleich mit und ohne EEG</h1>
         <p className="mt-1 text-sm text-slate-600">
           Grundlage für die Karte „Kostenvergleich“ auf der Mitgliedsseite und den Portal-Tab „Kosten“. Gerechnet wird je Monat mit der
-          neuesten Zeile, die zu diesem Monat schon gilt.
+          neuesten Zeile, die zu diesem Monat schon gilt. Die Summe für alle Mitglieder steht unter{" "}
+          <Link href={`/eegs/${eegId}/kostenvergleich`} className="underline">Ersparnis der Gemeinschaft</Link>.
         </p>
       </div>
       <KostenvergleichEinstellungen eegId={eegId} plz={eeg.plz || ""} isAdmin={isAdmin} />

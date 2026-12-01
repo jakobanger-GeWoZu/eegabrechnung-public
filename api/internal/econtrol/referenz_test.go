@@ -61,3 +61,20 @@ func TestProdukte(t *testing.T) {
 	}
 	nah(t, "einspeise ct", e[0].CtKwh, 10.93)
 }
+
+func TestMarktspanneBezug(t *testing.T) {
+	if m := MarktspanneBezug(nil); m.Anzahl != 0 || m.AvgCtKwh != 0 {
+		t.Fatalf("leer: %+v", m)
+	}
+	m := MarktspanneBezug([]Produkt{
+		{Name: "Billig", Marke: "A", CtKwh: 12.9, GrundEurJahr: 70.8},
+		{Name: "Mittel", Marke: "B", CtKwh: 20, GrundEurJahr: 40},
+		{Name: "Teuer", Marke: "C", CtKwh: 30.33, GrundEurJahr: 66.24},
+	})
+	if m.Anzahl != 3 || m.MinName != "Billig" || m.MinCtKwh != 12.9 || m.MinGrundEurJahr != 70.8 {
+		t.Fatalf("min: %+v", m)
+	}
+	if m.AvgCtKwh != 21.0767 || m.AvgGrundEurJahr != 59.01 {
+		t.Fatalf("avg: %+v", m)
+	}
+}

@@ -156,7 +156,7 @@ func main() {
 	portalHandler := handler.NewMemberPortalHandler(portalRepo, memberRepo, meterPointRepo, participationRepo, readingRepo, invoiceRepo, eegRepo, orgRepo, edaProcessRepo, jobRepo, emailLogRepo, reportRepo)
 	portalHandler.SetBillingService(billingSvc)
 	// Kostenvergleich mit und ohne EEG (handler/kostenvergleich.go).
-	kostenvergleichHandler := handler.NewKostenvergleichHandler(repository.NewKostenvergleichRepository(pool), eegRepo, memberRepo, readingRepo, billingSvc, portalHandler, newEControlClient(pool))
+	kostenvergleichHandler := handler.NewKostenvergleichHandler(repository.NewKostenvergleichRepository(pool), eegRepo, memberRepo, readingRepo, billingSvc, portalHandler, encKey, econtrolEnvZugang())
 	// App-Schnittstelle Stufe 1, Tab „App verbinden“ (Standard: aus).
 	appConnectCfg, appConnectErr := handler.LoadAppConnectConfig(os.Getenv)
 	if appConnectErr != nil {
@@ -468,6 +468,11 @@ func main() {
 		r.Delete("/eegs/{eegID}/kostenvergleich/tarife/{tarifID}", kostenvergleichHandler.DeleteTarif)
 		r.Get("/eegs/{eegID}/kostenvergleich/econtrol", kostenvergleichHandler.GetEControl)
 		r.Post("/eegs/{eegID}/kostenvergleich/econtrol", kostenvergleichHandler.PostEControl)
+		r.Get("/eegs/{eegID}/kostenvergleich/gesamt", kostenvergleichHandler.GetGesamt)
+		r.Get("/eegs/{eegID}/kostenvergleich/econtrol-zugang", kostenvergleichHandler.GetEControlZugang)
+		r.Put("/eegs/{eegID}/kostenvergleich/econtrol-zugang", kostenvergleichHandler.PutEControlZugang)
+		r.Delete("/eegs/{eegID}/kostenvergleich/econtrol-zugang", kostenvergleichHandler.DeleteEControlZugang)
+		r.Post("/eegs/{eegID}/kostenvergleich/econtrol-zugang/pruefen", kostenvergleichHandler.PruefeEControlZugang)
 		r.Get("/eegs/{eegID}/members/{memberID}/kostenvergleich", kostenvergleichHandler.GetMemberKostenvergleich)
 		r.Put("/eegs/{eegID}/members/{memberID}/kostenvergleich/vertrag", kostenvergleichHandler.PutMemberVertrag)
 		// Portal-Erweiterungen: zusätzliche Tabs im Mitgliederportal (Liste ohne Schlüssel;

@@ -42,13 +42,18 @@ type KostenvergleichHandler struct {
 	readingRepo *repository.ReadingRepository
 	biller      openBalanceBiller
 	portal      *MemberPortalHandler
-	ec          TarifkalkulatorClient // nil = E-Control nicht eingerichtet
+	// E-Control-Zugang: je Organisation aus kostenvergleich_econtrol_zugang (mit encKey
+	// entschlüsselt), sonst envZugang (ECONTROL_RC_*), sonst nicht eingerichtet.
+	encKey      []byte
+	envZugang   *econtrol.Config
+	neuerClient func(cfg econtrol.Config, zaehler func(context.Context)) TarifkalkulatorClient
 }
 
 func NewKostenvergleichHandler(repo *repository.KostenvergleichRepository, eegRepo *repository.EEGRepository,
 	memberRepo *repository.MemberRepository, readingRepo *repository.ReadingRepository,
-	biller *billing.Service, portal *MemberPortalHandler, ec TarifkalkulatorClient) *KostenvergleichHandler {
-	h := &KostenvergleichHandler{repo: repo, eegRepo: eegRepo, memberRepo: memberRepo, readingRepo: readingRepo, portal: portal, ec: ec}
+	biller *billing.Service, portal *MemberPortalHandler, encKey []byte, envZugang *econtrol.Config) *KostenvergleichHandler {
+	h := &KostenvergleichHandler{repo: repo, eegRepo: eegRepo, memberRepo: memberRepo, readingRepo: readingRepo, portal: portal,
+		encKey: encKey, envZugang: envZugang, neuerClient: standardClient}
 	if biller != nil {
 		h.biller = biller
 	}
@@ -111,7 +116,118 @@ type kvAntwort struct {
 	PLZ                 string                   `json:"plz"`
 	Netzbetreiber       []string                 `json:"netzbetreiber"`
 	DatenquelleEControl bool                     `json:"datenquelle_econtrol"`
-	Hinweise            []string                 `json:"hinweise"`
+	// Varianten: Ersparnis gegenüber verschiedenen Lieferanten bzw. Abnehmern
+	// (Schwankungsbreite). Spanne = kleinster und größter Vorteil der vollständigen.
+	Varianten []kvVariante `json:"varianten"`
+	Spanne    *kvSpanne    `json:"spanne,omitempty"`
+	Hinweise  []string     `json:"hinweise"`
+}
+
+// kvVariante: Ergebnis des Jahres mit anderen Lieferanten-/Einspeisepreisen.
+type kvVariante struct {
+	Key           string  `json:"key"` // vertrag | landesversorger | durchschnitt | guenstigster
+	Label         string  `json:"label"`
+	Vollstaendig  bool    `json:"vollstaendig"` // für jeden gerechneten Monat gab es Preise
+	OhneEEGEur    float64 `json:"bezug_ohne_eeg_eur"`
+	MitEEGEur     float64 `json:"bezug_mit_eeg_eur"`
+	ErsparnisEur  float64 `json:"ersparnis_eur"`
+	MehrerloesEur float64 `json:"mehrerloes_eur"`
+	VorteilEur    float64 `json:"vorteil_eur"`
+}
+
+type kvSpanne struct {
+	MinVorteilEur float64 `json:"min_vorteil_eur"`
+	MaxVorteilEur float64 `json:"max_vorteil_eur"`
+	MinKey        string  `json:"min_key"`
+	MaxKey        string  `json:"max_key"`
+}
+
+// kvVariantenDefs: Reihenfolge und Preise der Varianten. preis liefert Lieferant
+// ct/kWh, Grundpreis €/Jahr und Einspeisevergütung ct/kWh aus der Referenzzeile;
+// ok=false, wenn ein nötiger Wert fehlt.
+var kvVariantenDefs = []struct {
+	key, label string
+	preis      func(t kostenvergleich.Tarif) (ct, grund, einsp float64)
+}{
+	{"landesversorger", "Örtlicher Landesversorger", func(t kostenvergleich.Tarif) (float64, float64, float64) {
+		return t.LieferantCtKwh, t.LieferantGrundEur, t.EinspeiseCtKwh
+	}},
+	{"durchschnitt", "Durchschnitt aller Angebote", func(t kostenvergleich.Tarif) (float64, float64, float64) {
+		return t.MarktAvgCtKwh, t.MarktAvgGrundEur, t.MarktEinspAvgCtKwh
+	}},
+	{"guenstigster", "Günstigstes Angebot (bzw. höchste Einspeisevergütung)", func(t kostenvergleich.Tarif) (float64, float64, float64) {
+		return t.MarktMinCtKwh, t.MarktMinGrundEur, t.MarktEinspMaxCtKwh
+	}},
+}
+
+// kvVorschauCache hält EEG-weite Probeläufe je Zeitraum, damit der Vergleich für die
+// ganze EEG nicht je Mitglied und Monat abrechnet.
+type kvVorschauCache struct {
+	m map[string]map[uuid.UUID]kostenvergleich.EEGBetraege
+}
+
+func (c *kvVorschauCache) get(ctx context.Context, b openBalanceBiller, eegID uuid.UUID, von, bis time.Time) (map[uuid.UUID]kostenvergleich.EEGBetraege, error) {
+	key := von.Format(time.RFC3339) + "|" + bis.Format(time.RFC3339)
+	if v, ok := c.m[key]; ok {
+		return v, nil
+	}
+	out := map[uuid.UUID]kostenvergleich.EEGBetraege{}
+	res, err := b.RunBilling(ctx, eegID, billing.RunOptions{PeriodStart: von, PeriodEnd: bis, Preview: true, SkipPDF: true})
+	if err != nil && !errors.Is(err, billing.ErrNoReadings) {
+		return nil, err
+	}
+	if res != nil {
+		for _, inv := range res.Invoices {
+			e := out[inv.MemberID]
+			e.BezugEur += inv.ConsumptionNetAmount + inv.ConsumptionVatAmount
+			e.GutschriftEur += inv.GenerationNetAmount + inv.GenerationVatAmount
+			out[inv.MemberID] = e
+		}
+	}
+	if c.m == nil {
+		c.m = map[string]map[uuid.UUID]kostenvergleich.EEGBetraege{}
+	}
+	c.m[key] = out
+	return out, nil
+}
+
+// kvVariantenAntwort baut die Liste der Varianten und die Spanne. Mit eigenem Vertrag
+// steht das Hauptergebnis als „vertrag“ vorne.
+func kvVariantenAntwort(haupt kostenvergleich.Ergebnis, mitVertrag bool, summe map[string]kostenvergleich.Ergebnis,
+	fehlt map[string]bool, alleMonate bool) ([]kvVariante, *kvSpanne) {
+	aus := func(key, label string, e kostenvergleich.Ergebnis, voll bool) kvVariante {
+		e = kostenvergleich.Runde(e)
+		return kvVariante{Key: key, Label: label, Vollstaendig: voll, OhneEEGEur: e.BezugOhneEEG.SummeEur,
+			MitEEGEur: e.BezugMitEEG.SummeEur, ErsparnisEur: e.ErsparnisEur, MehrerloesEur: e.MehrerloesEur, VorteilEur: e.VorteilEur}
+	}
+	out := []kvVariante{}
+	if mitVertrag {
+		out = append(out, aus("vertrag", "Ihr eigener Vertrag", haupt, alleMonate))
+	}
+	for _, d := range kvVariantenDefs {
+		e, ok := summe[d.key]
+		if !ok {
+			continue
+		}
+		out = append(out, aus(d.key, d.label, e, alleMonate && !fehlt[d.key]))
+	}
+	var sp *kvSpanne
+	for _, v := range out {
+		if !v.Vollstaendig {
+			continue
+		}
+		if sp == nil {
+			sp = &kvSpanne{MinVorteilEur: v.VorteilEur, MaxVorteilEur: v.VorteilEur, MinKey: v.Key, MaxKey: v.Key}
+			continue
+		}
+		if v.VorteilEur < sp.MinVorteilEur {
+			sp.MinVorteilEur, sp.MinKey = v.VorteilEur, v.Key
+		}
+		if v.VorteilEur > sp.MaxVorteilEur {
+			sp.MaxVorteilEur, sp.MaxKey = v.VorteilEur, v.Key
+		}
+	}
+	return out, sp
 }
 
 // regelnFuer: Einstellungen der EEG überschreiben die abgeleiteten Regeln.
@@ -161,9 +277,9 @@ func tarifFuerMonat(tarife []repository.KVTarifZeile, nb []string, monatsbeginn 
 var errKVMemberFremd = errors.New("member not in eeg")
 
 // rechne baut den Vergleich eines Mitglieds für ein Kalenderjahr.
-func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, memberID uuid.UUID, jahr int) (kvAntwort, error) {
+func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, memberID uuid.UUID, jahr int, vs *kvVorschauCache) (kvAntwort, error) {
 	loc := viennaLoc
-	resp := kvAntwort{Jahr: jahr, Monate: []kvMonat{}, Tarife: []kvTarifInfo{}, Hinweise: []string{}, Netzbetreiber: []string{}}
+	resp := kvAntwort{Jahr: jahr, Monate: []kvMonat{}, Tarife: []kvTarifInfo{}, Hinweise: []string{}, Netzbetreiber: []string{}, Varianten: []kvVariante{}}
 
 	member, err := h.memberRepo.GetByID(ctx, memberID)
 	if err != nil || member == nil || member.EegID != eeg.ID {
@@ -224,6 +340,8 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	}
 
 	richtwertFehlt, einspeiseFehlt, tarifFehlt := false, false, false
+	varSumme := map[string]kostenvergleich.Ergebnis{}
+	varFehlt := map[string]bool{}
 	for m := time.Date(von.Year(), von.Month(), 1, 0, 0, 0, 0, loc); !m.After(bis); m = m.AddDate(0, 1, 0) {
 		key := m.Format("2006-01")
 		row, ok := mengen[key]
@@ -252,7 +370,14 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		}
 
 		var eegBetr kostenvergleich.EEGBetraege
-		if h.biller != nil {
+		if vs != nil && h.biller != nil {
+			alle, err := vs.get(ctx, h.biller, eeg.ID, mVon, mBis)
+			if err != nil {
+				slog.Error("kostenvergleich: preview eeg", "error", err, "monat", key)
+				return resp, err
+			}
+			eegBetr = alle[memberID]
+		} else if h.biller != nil {
 			res, err := h.biller.RunBilling(ctx, eeg.ID, billing.RunOptions{
 				PeriodStart: mVon, PeriodEnd: mBis, MemberIDs: []uuid.UUID{memberID}, Preview: true, SkipPDF: true,
 			})
@@ -293,6 +418,16 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		}
 		km.Ergebnis = kostenvergleich.Runde(kostenvergleich.Rechne(mg, t, resp.Regeln, eegBetr))
 		km.Gerechnet = true
+		for _, d := range kvVariantenDefs {
+			ct, grund, einsp := d.preis(tz.Tarif)
+			if (mg.VerbrauchKwh > 0 && ct <= 0) || (mg.ErzeugungKwh > 0 && einsp <= 0) {
+				varFehlt[d.key] = true
+				continue
+			}
+			tv := tz.Tarif
+			tv.LieferantCtKwh, tv.LieferantGrundEur, tv.EinspeiseCtKwh = ct, grund, einsp
+			varSumme[d.key] = kostenvergleich.Addiere(varSumme[d.key], kostenvergleich.Runde(kostenvergleich.Rechne(mg, tv, resp.Regeln, eegBetr)))
+		}
 		id := tz.ID
 		km.TarifID = &id
 		resp.Monate = append(resp.Monate, km)
@@ -319,6 +454,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	}
 	resp.Summe = kostenvergleich.Runde(resp.Summe)
 	resp.HatDaten = len(resp.Monate) > 0
+	resp.Varianten, resp.Spanne = kvVariantenAntwort(resp.Summe, vertrag.LieferantCtKwh != nil || vertrag.EinspeiseCtKwh != nil, varSumme, varFehlt, !tarifFehlt)
 	resp.Von, resp.Bis = von.Format("2006-01-02"), bis.Format("2006-01-02")
 
 	// Annahmen für die Anzeige: Richtwert des neuesten verwendeten Tarifs.
@@ -398,7 +534,7 @@ func (h *KostenvergleichHandler) GetMemberKostenvergleich(w http.ResponseWriter,
 		jsonError(w, "invalid jahr", http.StatusBadRequest)
 		return
 	}
-	resp, err := h.rechne(r.Context(), eeg, memberID, jahr)
+	resp, err := h.rechne(r.Context(), eeg, memberID, jahr, nil)
 	if errors.Is(err, errKVMemberFremd) {
 		jsonError(w, "member not found", http.StatusNotFound)
 		return
@@ -480,6 +616,7 @@ type kvEinstellungenAntwort struct {
 type kvEControlStatus struct {
 	Konfiguriert bool                      `json:"konfiguriert"`
 	Testumgebung bool                      `json:"testumgebung"`
+	Quelle       string                    `json:"quelle"` // "einstellungen" | "server" | ""
 	Abrufe       []repository.KVAbrufMonat `json:"abrufe"`
 }
 
@@ -494,12 +631,13 @@ func (h *KostenvergleichHandler) einstellungenAntwort(ctx context.Context, eeg *
 		return kvEinstellungenAntwort{}, err
 	}
 	st := kvEControlStatus{Abrufe: []repository.KVAbrufMonat{}}
-	if h.ec != nil && h.ec.Konfiguriert() {
-		st.Konfiguriert = true
-		st.Testumgebung = h.ec.Testumgebung()
-		if a, err := h.repo.EControlAbrufe(ctx); err == nil {
-			st.Abrufe = a
-		}
+	if info, err := h.zugangInfo(ctx, eeg.OrganizationID); err == nil {
+		st.Konfiguriert = info.Konfiguriert
+		st.Testumgebung = info.Umgebung == "test"
+		st.Quelle = info.Quelle
+	}
+	if a, err := h.repo.EControlAbrufe(ctx, eeg.OrganizationID); err == nil {
+		st.Abrufe = a
 	}
 	return kvEinstellungenAntwort{Einstellungen: e, Abgeleitet: kostenvergleich.StandardRegeln(eeg.GemeinschaftTyp, share),
 		Wirksam: wirksam, Gemeinschaft: eeg.GemeinschaftTyp, ShareType: share, Tarife: tarife, EControl: st}, nil
@@ -556,12 +694,14 @@ type kvTarifBody struct {
 }
 
 func pruefeTarif(t kostenvergleich.Tarif) bool {
-	for _, v := range []float64{t.LieferantCtKwh, t.NetzArbeitCtKwh, t.NetzVerlustCtKwh, t.ElAbgabeCtKwh, t.FoerderbeitragCtKwh, t.EinspeiseCtKwh, t.WeitereCtKwh} {
+	for _, v := range []float64{t.LieferantCtKwh, t.NetzArbeitCtKwh, t.NetzVerlustCtKwh, t.ElAbgabeCtKwh, t.FoerderbeitragCtKwh, t.EinspeiseCtKwh, t.WeitereCtKwh,
+		t.MarktMinCtKwh, t.MarktAvgCtKwh, t.MarktEinspMaxCtKwh, t.MarktEinspAvgCtKwh} {
 		if v < 0 || v > 200 || math.IsNaN(v) {
 			return false
 		}
 	}
-	for _, v := range []float64{t.LieferantGrundEur, t.NetzFixEurJahr, t.FoerderpauschaleEur, t.WeitereEurJahr} {
+	for _, v := range []float64{t.LieferantGrundEur, t.NetzFixEurJahr, t.FoerderpauschaleEur, t.WeitereEurJahr,
+		t.MarktMinGrundEur, t.MarktAvgGrundEur} {
 		if v < 0 || v > 5000 || math.IsNaN(v) {
 			return false
 		}
@@ -688,7 +828,7 @@ func (h *KostenvergleichHandler) PortalGet(w http.ResponseWriter, r *http.Reques
 		jsonError(w, "invalid jahr", http.StatusBadRequest)
 		return
 	}
-	resp, err := h.rechne(r.Context(), eeg, memberID, jahr)
+	resp, err := h.rechne(r.Context(), eeg, memberID, jahr, nil)
 	if err != nil {
 		slog.Error("kostenvergleich portal", "error", err, "member_id", memberID)
 		jsonError(w, "calculation error", http.StatusInternalServerError)

@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS kostenvergleich_econtrol_zugang;
 DROP TABLE IF EXISTS kostenvergleich_econtrol_abrufe;
 ALTER TABLE eegs DROP COLUMN IF EXISTS kostenvergleich_foerderbeitrag_befreit;
 ALTER TABLE eegs DROP COLUMN IF EXISTS kostenvergleich_elabgabe_befreit;

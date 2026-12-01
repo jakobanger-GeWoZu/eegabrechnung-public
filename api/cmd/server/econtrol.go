@@ -1,31 +1,19 @@
 package main
 
 import (
-	"context"
 	"log/slog"
-	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lutzerb/eegabrechnung/internal/econtrol"
-	"github.com/lutzerb/eegabrechnung/internal/handler"
-	"github.com/lutzerb/eegabrechnung/internal/repository"
 )
 
-// newEControlClient liest ECONTROL_RC_URL/_USER/_PASSWORD. Ohne Angaben nil
-// (Kostenvergleich nur mit Referenzwerten von Hand). Jeder Aufruf wird je Monat
-// gezählt, für die quartalsweise Meldung an E-Control.
-func newEControlClient(pool *pgxpool.Pool) handler.TarifkalkulatorClient {
-	c := econtrol.NewFromEnv()
-	if c == nil {
-		slog.Info("E-Control-Tarifkalkulator nicht eingerichtet (Kostenvergleich nur mit Werten von Hand)")
+// econtrolEnvZugang liest ECONTROL_RC_URL/_USER/_PASSWORD als Ersatz-Zugang für
+// Organisationen ohne eigenen Zugang in den Einstellungen. Ohne Angaben nil.
+func econtrolEnvZugang() *econtrol.Config {
+	c, ok := econtrol.ConfigFromEnv()
+	if !ok {
+		slog.Info("E-Control-Tarifkalkulator: kein Zugang am Server (Zugang je Organisation in den Einstellungen möglich)")
 		return nil
 	}
-	repo := repository.NewKostenvergleichRepository(pool)
-	c.Zaehler = func(ctx context.Context) {
-		if err := repo.ZaehleEControlAbruf(context.WithoutCancel(ctx), time.Now().Format("2006-01")); err != nil {
-			slog.Warn("e-control abruf zählen", "error", err)
-		}
-	}
-	slog.Info("E-Control-Tarifkalkulator eingerichtet", "testumgebung", c.Testumgebung())
-	return c
+	slog.Info("E-Control-Tarifkalkulator: Zugang am Server eingerichtet", "testumgebung", c.Base == econtrol.URLTest)
+	return &c
 }

@@ -1863,6 +1863,12 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
             >
               Kostenvergleich einrichten
             </Link>
+            <Link
+              href={`/eegs/${eegId}/kostenvergleich`}
+              className="ml-2 inline-flex items-center gap-2 px-4 py-2 border border-slate-300 text-slate-700 text-sm font-medium rounded-lg hover:bg-slate-50 transition-colors"
+            >
+              Ersparnis der Gemeinschaft
+            </Link>
           </div>
 
           {/* Email log link */}

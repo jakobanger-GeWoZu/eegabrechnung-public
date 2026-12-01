@@ -8,7 +8,8 @@
 // Nutzer, 2.500 Zugriffe je Stunde. Deshalb werden die Werte je EEG gespeichert
 // (kostenvergleich_tarife) und nur auf Knopfdruck neu geholt.
 //
-// Konfiguration: ECONTROL_RC_URL, ECONTROL_RC_USER, ECONTROL_RC_PASSWORD.
+// Konfiguration: je Organisation in den Einstellungen (kostenvergleich_econtrol_zugang),
+// sonst ECONTROL_RC_URL, ECONTROL_RC_USER, ECONTROL_RC_PASSWORD aus der Umgebung.
 package econtrol
 
 import (
@@ -30,15 +31,43 @@ type Client struct {
 	Zaehler func(ctx context.Context)
 }
 
-// NewFromEnv liest die Zugangsdaten. Ohne vollständige Angaben: nil.
+// Adressen der Schnittstelle.
+const (
+	URLTest      = "https://api-dev.e-control.at/rc/1.0"
+	URLProduktiv = "https://api.e-control.at/rc/1.0"
+)
+
+// Config sind die Zugangsdaten einer Installation bzw. Organisation.
+type Config struct {
+	Base, User, Pass string
+}
+
+// ConfigFromEnv liest ECONTROL_RC_URL/_USER/_PASSWORD. ok=false ohne vollständige
+// Angaben oder ohne https.
+func ConfigFromEnv() (Config, bool) {
+	c := Config{
+		Base: strings.TrimRight(strings.TrimSpace(os.Getenv("ECONTROL_RC_URL")), "/"),
+		User: strings.TrimSpace(os.Getenv("ECONTROL_RC_USER")),
+		Pass: os.Getenv("ECONTROL_RC_PASSWORD"),
+	}
+	if c.Base == "" || c.User == "" || c.Pass == "" || !strings.HasPrefix(c.Base, "https://") {
+		return Config{}, false
+	}
+	return c, true
+}
+
+// NewFromConfig: Client mit 20 s Zeitlimit je Aufruf.
+func NewFromConfig(c Config) *Client {
+	return New(c.Base, c.User, c.Pass, &http.Client{Timeout: 20 * time.Second})
+}
+
+// NewFromEnv liest die Zugangsdaten aus der Umgebung. Ohne vollständige Angaben: nil.
 func NewFromEnv() *Client {
-	base := strings.TrimRight(strings.TrimSpace(os.Getenv("ECONTROL_RC_URL")), "/")
-	user := strings.TrimSpace(os.Getenv("ECONTROL_RC_USER"))
-	pass := os.Getenv("ECONTROL_RC_PASSWORD")
-	if base == "" || user == "" || pass == "" || !strings.HasPrefix(base, "https://") {
+	c, ok := ConfigFromEnv()
+	if !ok {
 		return nil
 	}
-	return New(base, user, pass, &http.Client{Timeout: 20 * time.Second})
+	return NewFromConfig(c)
 }
 
 func New(base, user, pass string, hc *http.Client) *Client {

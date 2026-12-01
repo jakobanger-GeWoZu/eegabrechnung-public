@@ -42,17 +42,20 @@ type kvEControlVorschau struct {
 	EinspeiseProdukte    []econtrol.Produkt      `json:"einspeise_produkte"`
 	VorschlagBezug       int64                   `json:"vorschlag_bezug_id"`
 	VorschlagEinspeisung int64                   `json:"vorschlag_einspeisung_id"`
+	Markt                econtrol.Marktspanne    `json:"markt"`
+	MarktEinspMaxCtKwh   float64                 `json:"markt_einspeise_max_ct_kwh"`
+	MarktEinspAvgCtKwh   float64                 `json:"markt_einspeise_avg_ct_kwh"`
 	Testumgebung         bool                    `json:"testumgebung"`
 	AbgerufenAm          time.Time               `json:"abgerufen_am"`
 }
 
-func (h *KostenvergleichHandler) econtrolVorschau(ctx context.Context, plzStr string, gridOperatorID int64) (kvEControlVorschau, int, error) {
+func econtrolVorschau(ctx context.Context, ec TarifkalkulatorClient, plzStr string, gridOperatorID int64) (kvEControlVorschau, int, error) {
 	plzStr = strings.TrimSpace(plzStr)
 	plz, err := strconv.Atoi(plzStr)
 	if err != nil || len(plzStr) != 4 {
 		return kvEControlVorschau{}, http.StatusBadRequest, errors.New("PLZ muss vierstellig sein")
 	}
-	ops, err := h.ec.GridOperators(ctx, plz)
+	ops, err := ec.GridOperators(ctx, plz)
 	if err != nil {
 		return kvEControlVorschau{}, http.StatusBadGateway, err
 	}
@@ -65,11 +68,11 @@ func (h *KostenvergleichHandler) econtrolVorschau(ctx context.Context, plzStr st
 			g = o
 		}
 	}
-	r1, err := h.ec.RateBezug(ctx, plz, g, kvVerbrauch1)
+	r1, err := ec.RateBezug(ctx, plz, g, kvVerbrauch1)
 	if err != nil {
 		return kvEControlVorschau{}, http.StatusBadGateway, err
 	}
-	r2, err := h.ec.RateBezug(ctx, plz, g, kvVerbrauch2)
+	r2, err := ec.RateBezug(ctx, plz, g, kvVerbrauch2)
 	if err != nil {
 		return kvEControlVorschau{}, http.StatusBadGateway, err
 	}
@@ -79,13 +82,15 @@ func (h *KostenvergleichHandler) econtrolVorschau(ctx context.Context, plzStr st
 	}
 	v := kvEControlVorschau{PLZ: plzStr, Netzbetreiber: ops, Gewaehlt: g, NetzAbgaben: na,
 		BezugProdukte: econtrol.BezugsProdukte(r1, kvVerbrauch1, r2, kvVerbrauch2, g.BrandHome),
-		Testumgebung:  h.ec.Testumgebung(), AbgerufenAm: time.Now().UTC()}
-	rf, err := h.ec.RateEinspeisung(ctx, plz, g, kvEinspeiseKwh, kvEinspeiseKwp)
+		Markt:         econtrol.MarktspanneBezug(econtrol.BezugsProdukte(r1, kvVerbrauch1, r2, kvVerbrauch2, 0)),
+		Testumgebung:  ec.Testumgebung(), AbgerufenAm: time.Now().UTC()}
+	rf, err := ec.RateEinspeisung(ctx, plz, g, kvEinspeiseKwh, kvEinspeiseKwp)
 	if err != nil {
 		slog.Warn("kostenvergleich: e-control einspeisung", "error", err)
 		v.EinspeiseProdukte = []econtrol.Produkt{}
 	} else {
 		v.EinspeiseProdukte = econtrol.EinspeiseProdukte(rf, kvEinspeiseKwh, g.BrandHome)
+		v.MarktEinspMaxCtKwh, v.MarktEinspAvgCtKwh = econtrol.MarktspanneEinspeisung(econtrol.EinspeiseProdukte(rf, kvEinspeiseKwh, 0))
 	}
 	if len(v.BezugProdukte) > 0 {
 		v.VorschlagBezug = v.BezugProdukte[0].ID
@@ -94,14 +99,6 @@ func (h *KostenvergleichHandler) econtrolVorschau(ctx context.Context, plzStr st
 		v.VorschlagEinspeisung = v.EinspeiseProdukte[0].ID
 	}
 	return v, http.StatusOK, nil
-}
-
-func (h *KostenvergleichHandler) ecBereit(w http.ResponseWriter) bool {
-	if h.ec == nil || !h.ec.Konfiguriert() {
-		jsonError(w, "E-Control-Tarifkalkulator ist nicht eingerichtet (ECONTROL_RC_URL/_USER/_PASSWORD)", http.StatusServiceUnavailable)
-		return false
-	}
-	return true
 }
 
 func ecFehler(w http.ResponseWriter, status int, err error) {
@@ -121,14 +118,16 @@ func ecFehler(w http.ResponseWriter, status int, err error) {
 
 // GetEControl: GET /eegs/{eegID}/kostenvergleich/econtrol?plz=&grid_operator_id= — Vorschau.
 func (h *KostenvergleichHandler) GetEControl(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := requireAdminEEGAccess(w, r, h.eegRepo); !ok {
+	_, eeg, ok := requireAdminEEGAccess(w, r, h.eegRepo)
+	if !ok {
 		return
 	}
-	if !h.ecBereit(w) {
+	ec, ok := h.ecBereit(w, r.Context(), eeg.OrganizationID)
+	if !ok {
 		return
 	}
 	gid, _ := strconv.ParseInt(r.URL.Query().Get("grid_operator_id"), 10, 64)
-	v, status, err := h.econtrolVorschau(r.Context(), r.URL.Query().Get("plz"), gid)
+	v, status, err := econtrolVorschau(r.Context(), ec, r.URL.Query().Get("plz"), gid)
 	if err != nil {
 		ecFehler(w, status, err)
 		return
@@ -144,7 +143,8 @@ func (h *KostenvergleichHandler) PostEControl(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	if !h.ecBereit(w) {
+	ec, ok := h.ecBereit(w, r.Context(), eeg.OrganizationID)
+	if !ok {
 		return
 	}
 	var body struct {
@@ -168,7 +168,7 @@ func (h *KostenvergleichHandler) PostEControl(w http.ResponseWriter, r *http.Req
 		jsonError(w, "netzbetreiber: leer oder 8 Zeichen wie AT008100", http.StatusBadRequest)
 		return
 	}
-	v, status, err := h.econtrolVorschau(r.Context(), body.PLZ, body.GridOperatorID)
+	v, status, err := econtrolVorschau(r.Context(), ec, body.PLZ, body.GridOperatorID)
 	if err != nil {
 		ecFehler(w, status, err)
 		return
@@ -194,6 +194,9 @@ func (h *KostenvergleichHandler) PostEControl(w http.ResponseWriter, r *http.Req
 		NetzArbeitCtKwh: na.NetzArbeitCtKwh, NetzVerlustCtKwh: na.NetzVerlustCtKwh, NetzFixEurJahr: na.NetzFixEurJahr,
 		ElAbgabeCtKwh: na.ElAbgabeCtKwh, FoerderbeitragCtKwh: na.FoerderbeitragCtKwh, FoerderpauschaleEur: na.FoerderpauschaleEur,
 		WeitereCtKwh: na.WeitereCtKwh, WeitereEurJahr: na.WeitereEurJahr, UStPct: na.UStPct,
+		MarktMinCtKwh: v.Markt.MinCtKwh, MarktMinGrundEur: v.Markt.MinGrundEurJahr,
+		MarktAvgCtKwh: v.Markt.AvgCtKwh, MarktAvgGrundEur: v.Markt.AvgGrundEurJahr,
+		MarktEinspMaxCtKwh: v.MarktEinspMaxCtKwh, MarktEinspAvgCtKwh: v.MarktEinspAvgCtKwh,
 	}
 	z := repository.KVTarifZeile{EegID: eeg.ID, Netzbetreiber: nb, GueltigAb: body.GueltigAb, Quelle: "econtrol", PLZ: v.PLZ}
 	if bezug != nil {
@@ -206,7 +209,8 @@ func (h *KostenvergleichHandler) PostEControl(w http.ResponseWriter, r *http.Req
 	z.Tarif = t
 	now := v.AbgerufenAm
 	z.AbgerufenAm = &now
-	raw, _ := json.Marshal(map[string]any{"netzbetreiber": v.Gewaehlt, "netz_abgaben": na, "bezug": bezug, "einspeisung": einsp, "testumgebung": v.Testumgebung})
+	raw, _ := json.Marshal(map[string]any{"netzbetreiber": v.Gewaehlt, "netz_abgaben": na, "bezug": bezug, "einspeisung": einsp, "markt": v.Markt,
+		"markt_einspeise_max_ct_kwh": v.MarktEinspMaxCtKwh, "markt_einspeise_avg_ct_kwh": v.MarktEinspAvgCtKwh, "testumgebung": v.Testumgebung})
 	z.Rohdaten = raw
 	saved, err := h.repo.UpsertTarif(r.Context(), z)
 	if err != nil {
