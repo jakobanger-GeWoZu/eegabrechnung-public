@@ -32,6 +32,25 @@ Hat ein Mitglied seinen eigenen Vertrag eingetragen, kommt „Ihr eigener Vertra
 
 Je EEG gibt es Zeilen mit „gültig ab“ (optional je Netzbetreiber): Netzentgelte, Abgaben, Lieferanten- und Einspeisepreis sowie die Marktwerte für die Schwankungsbreite. Gerechnet wird je Monat mit der neuesten Zeile, die zu diesem Monat schon gilt. Die Werte lassen sich von Hand pflegen oder aus dem E-Control-Tarifkalkulator vorschlagen.
 
+## Netzentgelte aus der gemeinsamen Datenquelle
+
+Netzentgelte und EEG-Ermäßigungen ändern sich mit jeder neuen Verordnung, manchmal auch mitten im Jahr. Dafür gibt es die öffentliche Datenquelle [netzentgelte-at](https://github.com/jakobanger-GeWoZu/netzentgelte-at): Werte aus den Verordnungen, jeder mit „gültig ab“, Status (Entwurf oder in Kraft) und Fundstelle. Ein täglicher Wächter meldet dort neue Verordnungen aus dem RIS.
+
+Die API lädt die Datenquelle alle 6 Stunden (`NETZENTGELTE_URL`, leer = Standardadresse, `off` = aus) und behält bei einem Fehler den letzten guten Stand. **Übernommen wird nichts automatisch.** Jede EEG wählt unter Einstellungen › Kostenvergleich › „Netzentgelte aus der gemeinsamen Datenquelle“:
+
+- **Netzbereich** (Vorschlag aus der PLZ der EEG), **Netzebene** (Haushalte: 7) und **Tarifart** (automatisch: nicht leistungsgemessen, bei Netzebene 7 mit Übergangsregel, falls vorhanden).
+- Die Ermäßigung ergibt sich aus Gemeinschaftstyp und ECType (EEG lokal bzw. regional; GEA und BEG ohne).
+
+Gibt es neue Werte ab einem Stichtag, erscheint dort und auf dem EEG-Dashboard eine Meldung mit „bisher“ und „neu“ und dem Link zur Verordnung:
+
+- **Übernehmen** (nur in Kraft stehende Werte): schreibt Arbeitspreis, Netzverlust, Pauschale und Ermäßigung in die Referenzwerte ab dem Stichtag. Gibt es schon eine Zeile ab diesem Tag, ändern sich nur ihre Netzwerte; sonst entsteht eine neue Zeile mit den übrigen Werten (Lieferant, Abgaben, Einspeisung) der bis dahin gültigen Zeile. Wer wann übernommen hat, steht bei der Meldung.
+- **Eigene Werte eintragen**: füllt das Formular „Referenzwerte von Hand“ mit den neuen Werten vor. Nach dem Speichern gilt die Meldung als erledigt. So lassen sich auch Entwürfe vorab verwenden.
+- **Später**: blendet die Meldung 7 Tage aus, höchstens bis zum Stichtag.
+
+Ändert sich ein Wert oder wird ein Entwurf kundgemacht, kommt die Meldung neu. Meldungen für Zeiträume, für die die EEG schon spätere Referenzwerte hat, gelten als erfasst. Leistungspreise (ct/kW) werden angezeigt, aber nicht gerechnet, weil die Leistung je Mitglied fehlt.
+
+Die Ermäßigung auf den Netz-Arbeitspreis steht damit je Zeile der Referenzwerte (Spalte „Ermäßigung“, leer = Regel aus den Einstellungen). Jeder Monat wird mit der Ermäßigung seiner Zeile gerechnet, also z. B. 2026 mit 28 % und ab 2027 mit 22 %.
+
 ## E-Control-Tarifkalkulator
 
 ### Zugang
@@ -78,6 +97,11 @@ POST   /api/v1/eegs/{eegID}/kostenvergleich/econtrol                (Admin, Vors
 GET    /api/v1/eegs/{eegID}/kostenvergleich/econtrol-zugang         (Admin)
 PUT    /api/v1/eegs/{eegID}/kostenvergleich/econtrol-zugang         (Admin) {umgebung, benutzer, passwort}
 DELETE /api/v1/eegs/{eegID}/kostenvergleich/econtrol-zugang         (Admin)
+GET    /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte            (Vorschläge, Stand der Datenquelle)
+PUT    /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte/auswahl    (Admin) {netzbereich, netzebene, tarifart}
+POST   /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte/aktualisieren (Admin, höchstens 1× je Minute)
+POST   /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte/{fingerprint}/uebernehmen (Admin, nur in Kraft)
+POST   /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte/{fingerprint}/spaeter     (Admin)
 POST   /api/v1/eegs/{eegID}/kostenvergleich/econtrol-zugang/pruefen (Admin) {plz}
 GET    /api/v1/public/portal/kostenvergleich/settings
 GET    /api/v1/public/portal/kostenvergleich?jahr=

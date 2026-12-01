@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,6 +48,9 @@ type KostenvergleichHandler struct {
 	encKey      []byte
 	envZugang   *econtrol.Config
 	neuerClient func(cfg econtrol.Config, zaehler func(context.Context)) TarifkalkulatorClient
+	// Datenquelle „netzentgelte-at“ (kostenvergleich_netzentgelte.go); "" = abgeschaltet.
+	netzURL    string
+	netzClient *http.Client
 }
 
 func NewKostenvergleichHandler(repo *repository.KostenvergleichRepository, eegRepo *repository.EEGRepository,
@@ -340,6 +344,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	}
 
 	richtwertFehlt, einspeiseFehlt, tarifFehlt := false, false, false
+	ermaessigungen := []float64{} // je Monat verwendete Ermäßigung, ohne Doppelte
 	varSumme := map[string]kostenvergleich.Ergebnis{}
 	varFehlt := map[string]bool{}
 	for m := time.Date(von.Year(), von.Month(), 1, 0, 0, 0, 0, loc); !m.After(bis); m = m.AddDate(0, 1, 0) {
@@ -403,6 +408,14 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 			continue
 		}
 		t := tz.Tarif
+		// Ermäßigung ab dieser Zeile (z. B. neue Verordnung ab 1.1.2027) vor der allgemeinen Regel.
+		regeln := resp.Regeln
+		if tz.NetzReduktionPct != nil {
+			regeln.NetzReduktionPct = *tz.NetzReduktionPct
+		}
+		if !slices.Contains(ermaessigungen, regeln.NetzReduktionPct) {
+			ermaessigungen = append(ermaessigungen, regeln.NetzReduktionPct)
+		}
 		if vertrag.LieferantCtKwh != nil {
 			t.LieferantCtKwh = *vertrag.LieferantCtKwh
 		} else if t.LieferantCtKwh <= 0 {
@@ -416,7 +429,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		} else if t.EinspeiseCtKwh <= 0 && mg.ErzeugungKwh > 0 {
 			einspeiseFehlt = true
 		}
-		km.Ergebnis = kostenvergleich.Runde(kostenvergleich.Rechne(mg, t, resp.Regeln, eegBetr))
+		km.Ergebnis = kostenvergleich.Runde(kostenvergleich.Rechne(mg, t, regeln, eegBetr))
 		km.Gerechnet = true
 		for _, d := range kvVariantenDefs {
 			ct, grund, einsp := d.preis(tz.Tarif)
@@ -426,7 +439,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 			}
 			tv := tz.Tarif
 			tv.LieferantCtKwh, tv.LieferantGrundEur, tv.EinspeiseCtKwh = ct, grund, einsp
-			varSumme[d.key] = kostenvergleich.Addiere(varSumme[d.key], kostenvergleich.Runde(kostenvergleich.Rechne(mg, tv, resp.Regeln, eegBetr)))
+			varSumme[d.key] = kostenvergleich.Addiere(varSumme[d.key], kostenvergleich.Runde(kostenvergleich.Rechne(mg, tv, regeln, eegBetr)))
 		}
 		id := tz.ID
 		km.TarifID = &id
@@ -481,6 +494,18 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		resp.Einspeisung = kvAnnahmeEinspeisung{Quelle: "richtwert", CtKwh: ref.Tarif.EinspeiseCtKwh}
 	}
 
+	// Angezeigte Regel: die des neuesten gerechneten Monats.
+	if ref != nil && ref.NetzReduktionPct != nil {
+		resp.Regeln.NetzReduktionPct = *ref.NetzReduktionPct
+	}
+	if len(ermaessigungen) > 1 {
+		txt := make([]string, len(ermaessigungen))
+		for i, v := range ermaessigungen {
+			txt[i] = strings.ReplaceAll(strconv.FormatFloat(v, 'f', -1, 64), ".", ",") + " %"
+		}
+		resp.Hinweise = append(resp.Hinweise, "Die Ermäßigung auf den Netz-Arbeitspreis ändert sich im Zeitraum ("+strings.Join(txt, ", ")+
+			"); jeder Monat ist mit seinem Wert gerechnet.")
+	}
 	if tarifFehlt {
 		resp.Hinweise = append(resp.Hinweise, "Für einzelne Monate fehlen Netz- und Abgabenwerte (Referenzwerte der EEG); diese Monate sind nicht gerechnet.")
 	}
@@ -691,6 +716,10 @@ type kvTarifBody struct {
 	LieferantName string                `json:"lieferant_name"`
 	ProduktName   string                `json:"produkt_name"`
 	Tarif         kostenvergleich.Tarif `json:"tarif"`
+	// Ermäßigung auf den Netz-Arbeitspreis ab dieser Zeile (leer = allgemeine Regel).
+	NetzReduktionPct *float64 `json:"netz_reduktion_pct"`
+	// Aus einem Vorschlag der Datenquelle vorbefüllt („Eigene Werte eintragen“).
+	NetzentgelteFingerprint string `json:"netzentgelte_fingerprint"`
 }
 
 func pruefeTarif(t kostenvergleich.Tarif) bool {
@@ -744,14 +773,22 @@ func (h *KostenvergleichHandler) PostTarif(w http.ResponseWriter, r *http.Reques
 		jsonError(w, "Werte außerhalb des zulässigen Bereichs", http.StatusBadRequest)
 		return
 	}
+	if p := body.NetzReduktionPct; p != nil && (*p < 0 || *p > 100 || math.IsNaN(*p)) {
+		jsonError(w, "netz_reduktion_pct muss zwischen 0 und 100 liegen", http.StatusBadRequest)
+		return
+	}
 	z, err := h.repo.UpsertTarif(r.Context(), repository.KVTarifZeile{
 		EegID: eeg.ID, Netzbetreiber: nb, GueltigAb: body.GueltigAb, Quelle: "manuell", PLZ: strings.TrimSpace(body.PLZ),
 		LieferantName: strings.TrimSpace(body.LieferantName), ProduktName: strings.TrimSpace(body.ProduktName), Tarif: body.Tarif,
+		NetzReduktionPct: body.NetzReduktionPct,
 	})
 	if err != nil {
 		slog.Error("kostenvergleich: tarif speichern", "error", err)
 		jsonError(w, "failed to save", http.StatusInternalServerError)
 		return
+	}
+	if body.NetzentgelteFingerprint != "" {
+		h.merkeEigene(r, eeg.ID, body.NetzentgelteFingerprint, body.GueltigAb)
 	}
 	jsonOK(w, z)
 }

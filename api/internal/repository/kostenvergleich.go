@@ -30,21 +30,26 @@ type KVTarifZeile struct {
 	EegID         uuid.UUID             `json:"eeg_id"`
 	Netzbetreiber string                `json:"netzbetreiber"`
 	GueltigAb     string                `json:"gueltig_ab"` // YYYY-MM-DD
-	Quelle        string                `json:"quelle"`     // econtrol | manuell
+	Quelle        string                `json:"quelle"`     // econtrol | manuell | netzentgelte
 	PLZ           string                `json:"plz"`
 	LieferantName string                `json:"lieferant_name"`
 	ProduktName   string                `json:"produkt_name"`
 	Tarif         kostenvergleich.Tarif `json:"tarif"`
-	AbgerufenAm   *time.Time            `json:"abgerufen_am,omitempty"`
-	Rohdaten      json.RawMessage       `json:"-"`
-	UpdatedAt     time.Time             `json:"updated_at"`
+	// NetzReduktionPct: EEG-Ermäßigung auf den Netz-Arbeitspreis ab dieser Zeile
+	// (nil = Regel aus den Einstellungen bzw. aus dem Gemeinschaftstyp).
+	NetzReduktionPct *float64 `json:"netz_reduktion_pct"`
+	// NetzQuelle: Herkunft der Netzwerte, z. B. „netzentgelte-at 1a2b3c, Entwurf“ ('' = wie quelle).
+	NetzQuelle  string          `json:"netz_quelle"`
+	AbgerufenAm *time.Time      `json:"abgerufen_am,omitempty"`
+	Rohdaten    json.RawMessage `json:"-"`
+	UpdatedAt   time.Time       `json:"updated_at"`
 }
 
 const kvTarifCols = `id, eeg_id, netzbetreiber, to_char(gueltig_ab, 'YYYY-MM-DD'), quelle, plz, lieferant_name, produkt_name,
 	lieferant_ct_kwh, lieferant_grund_eur_jahr, netz_arbeit_ct_kwh, netz_verlust_ct_kwh, netz_fix_eur_jahr,
 	elektrizitaetsabgabe_ct_kwh, foerderbeitrag_ct_kwh, foerderpauschale_eur_jahr, sonstige_abgaben_pct, ust_pct,
 	einspeise_ct_kwh, weitere_abgaben_ct_kwh, weitere_abgaben_eur_jahr, markt_min_ct_kwh, markt_min_grund_eur_jahr,
-	markt_avg_ct_kwh, markt_avg_grund_eur_jahr, markt_einspeise_max_ct_kwh, markt_einspeise_avg_ct_kwh, abgerufen_am, updated_at`
+	markt_avg_ct_kwh, markt_avg_grund_eur_jahr, markt_einspeise_max_ct_kwh, markt_einspeise_avg_ct_kwh, abgerufen_am, updated_at, netz_reduktion_pct, netz_quelle`
 
 func scanKVTarif(row pgx.Row) (KVTarifZeile, error) {
 	var z KVTarifZeile
@@ -53,7 +58,7 @@ func scanKVTarif(row pgx.Row) (KVTarifZeile, error) {
 		&t.LieferantCtKwh, &t.LieferantGrundEur, &t.NetzArbeitCtKwh, &t.NetzVerlustCtKwh, &t.NetzFixEurJahr,
 		&t.ElAbgabeCtKwh, &t.FoerderbeitragCtKwh, &t.FoerderpauschaleEur, &t.SonstigeAbgabenPct, &t.UStPct,
 		&t.EinspeiseCtKwh, &t.WeitereCtKwh, &t.WeitereEurJahr, &t.MarktMinCtKwh, &t.MarktMinGrundEur,
-		&t.MarktAvgCtKwh, &t.MarktAvgGrundEur, &t.MarktEinspMaxCtKwh, &t.MarktEinspAvgCtKwh, &z.AbgerufenAm, &z.UpdatedAt)
+		&t.MarktAvgCtKwh, &t.MarktAvgGrundEur, &t.MarktEinspMaxCtKwh, &t.MarktEinspAvgCtKwh, &z.AbgerufenAm, &z.UpdatedAt, &z.NetzReduktionPct, &z.NetzQuelle)
 	return z, err
 }
 
@@ -89,8 +94,8 @@ func (r *KostenvergleichRepository) UpsertTarif(ctx context.Context, z KVTarifZe
 			elektrizitaetsabgabe_ct_kwh, foerderbeitrag_ct_kwh, foerderpauschale_eur_jahr, sonstige_abgaben_pct, ust_pct,
 			einspeise_ct_kwh, weitere_abgaben_ct_kwh, weitere_abgaben_eur_jahr, abgerufen_am, rohdaten,
 			markt_min_ct_kwh, markt_min_grund_eur_jahr, markt_avg_ct_kwh, markt_avg_grund_eur_jahr,
-			markt_einspeise_max_ct_kwh, markt_einspeise_avg_ct_kwh)
-		VALUES ($1,$2,$3::date,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23,$24,$25,$26,$27,$28)
+			markt_einspeise_max_ct_kwh, markt_einspeise_avg_ct_kwh, netz_reduktion_pct, netz_quelle)
+		VALUES ($1,$2,$3::date,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23,$24,$25,$26,$27,$28,$29,$30)
 		ON CONFLICT (eeg_id, netzbetreiber, gueltig_ab) DO UPDATE SET
 			quelle = EXCLUDED.quelle, plz = EXCLUDED.plz, lieferant_name = EXCLUDED.lieferant_name,
 			produkt_name = EXCLUDED.produkt_name, lieferant_ct_kwh = EXCLUDED.lieferant_ct_kwh,
@@ -103,13 +108,15 @@ func (r *KostenvergleichRepository) UpsertTarif(ctx context.Context, z KVTarifZe
 			markt_min_ct_kwh = EXCLUDED.markt_min_ct_kwh, markt_min_grund_eur_jahr = EXCLUDED.markt_min_grund_eur_jahr,
 			markt_avg_ct_kwh = EXCLUDED.markt_avg_ct_kwh, markt_avg_grund_eur_jahr = EXCLUDED.markt_avg_grund_eur_jahr,
 			markt_einspeise_max_ct_kwh = EXCLUDED.markt_einspeise_max_ct_kwh, markt_einspeise_avg_ct_kwh = EXCLUDED.markt_einspeise_avg_ct_kwh,
+			netz_reduktion_pct = EXCLUDED.netz_reduktion_pct, netz_quelle = EXCLUDED.netz_quelle,
 			rohdaten = EXCLUDED.rohdaten, updated_at = now()
 		RETURNING `+kvTarifCols,
 		z.EegID, z.Netzbetreiber, z.GueltigAb, z.Quelle, z.PLZ, z.LieferantName, z.ProduktName,
 		t.LieferantCtKwh, t.LieferantGrundEur, t.NetzArbeitCtKwh, t.NetzVerlustCtKwh, t.NetzFixEurJahr,
 		t.ElAbgabeCtKwh, t.FoerderbeitragCtKwh, t.FoerderpauschaleEur, t.SonstigeAbgabenPct, t.UStPct,
 		t.EinspeiseCtKwh, t.WeitereCtKwh, t.WeitereEurJahr, z.AbgerufenAm, raw,
-		t.MarktMinCtKwh, t.MarktMinGrundEur, t.MarktAvgCtKwh, t.MarktAvgGrundEur, t.MarktEinspMaxCtKwh, t.MarktEinspAvgCtKwh)
+		t.MarktMinCtKwh, t.MarktMinGrundEur, t.MarktAvgCtKwh, t.MarktAvgGrundEur, t.MarktEinspMaxCtKwh, t.MarktEinspAvgCtKwh,
+		z.NetzReduktionPct, z.NetzQuelle)
 	out, err := scanKVTarif(row)
 	if err != nil {
 		return KVTarifZeile{}, fmt.Errorf("upsert kostenvergleich_tarife: %w", err)

@@ -77,6 +77,7 @@ services:
       ECONTROL_RC_URL: "${ECONTROL_RC_URL:-}"
       ECONTROL_RC_USER: "${ECONTROL_RC_USER:-}"
       ECONTROL_RC_PASSWORD: "${ECONTROL_RC_PASSWORD:-}"
+      NETZENTGELTE_URL: "${NETZENTGELTE_URL:-}"
     volumes:
       - eegabrechnung_invoice_data:/data/invoices
       - eegabrechnung_document_data:/data/documents

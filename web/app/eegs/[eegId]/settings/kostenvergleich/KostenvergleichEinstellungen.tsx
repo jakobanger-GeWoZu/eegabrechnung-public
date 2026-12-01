@@ -4,10 +4,12 @@ import { useCallback, useEffect, useState } from "react";
 import type { KVRegeln, KVTarif } from "@/lib/kostenvergleich";
 import { ct, eur, quartale } from "@/lib/kostenvergleich";
 import EControlZugang from "./EControlZugang";
+import NetzentgelteHinweis, { type NetzPaket } from "./NetzentgelteHinweis";
 
 interface TarifZeile {
-  id: string; netzbetreiber: string; gueltig_ab: string; quelle: "econtrol" | "manuell"; plz: string;
+  id: string; netzbetreiber: string; gueltig_ab: string; quelle: "econtrol" | "manuell" | "netzentgelte"; plz: string;
   lieferant_name: string; produkt_name: string; tarif: KVTarif; abgerufen_am?: string;
+  netz_reduktion_pct: number | null; netz_quelle: string;
 }
 interface Einstellungen {
   einstellungen: { portal_enabled: boolean; netz_reduktion_pct: number | null; elektrizitaetsabgabe_befreit: boolean | null; foerderbeitrag_befreit: boolean | null };
@@ -131,11 +133,24 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
   const [form, setForm] = useState<Record<string, string>>({});
   const [mAb, setMAb] = useState(`${heute.getFullYear()}-01-01`);
   const [mNb, setMNb] = useState(""); const [mLief, setMLief] = useState(""); const [mProd, setMProd] = useState("");
-  function bearbeiten(z: TarifZeile) {
+  const [mRed, setMRed] = useState("");
+  // Aus einem Vorschlag der Datenquelle vorbefüllt („Eigene Werte eintragen“).
+  const [mVorschlag, setMVorschlag] = useState<{ fingerprint: string; gueltig_ab: string } | null>(null);
+  const [netzNeu, setNetzNeu] = useState(0);
+  function vorbefuellen(t: KVTarif, ab: string, nb: string, lief: string, prod: string, red: number | null) {
     const f: Record<string, string> = {};
-    for (const x of FELDER) f[x.key] = String((z.tarif as unknown as Record<string, number>)[x.key] ?? 0).replace(".", ",");
-    setForm(f); setMAb(z.gueltig_ab); setMNb(z.netzbetreiber); setMLief(z.lieferant_name); setMProd(z.produkt_name);
-    window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+    for (const x of FELDER) f[x.key] = String((t as unknown as Record<string, number>)[x.key] ?? 0).replace(".", ",");
+    setForm(f); setMAb(ab); setMNb(nb); setMLief(lief); setMProd(prod);
+    setMRed(red == null ? "" : String(red).replace(".", ","));
+    document.getElementById("referenzwerte-von-hand")?.scrollIntoView({ behavior: "smooth" });
+  }
+  function bearbeiten(z: TarifZeile) {
+    setMVorschlag(null);
+    vorbefuellen(z.tarif, z.gueltig_ab, z.netzbetreiber, z.lieferant_name, z.produkt_name, z.netz_reduktion_pct);
+  }
+  function eigeneWerte(p: NetzPaket) {
+    setMVorschlag({ fingerprint: p.fingerprint, gueltig_ab: p.gueltig_ab });
+    vorbefuellen(p.vorlage, p.gueltig_ab, "", p.vorlage_lieferant_name, p.vorlage_produkt_name, p.vorlage_netz_reduktion_pct);
   }
   async function manuellSpeichern() {
     setErr(null); setMsg(null);
@@ -148,14 +163,22 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
         tarif[x.key] = z;
       }
     }
+    let red: number | null = null;
+    if (mRed.trim() !== "") {
+      red = n(mRed);
+      if (!Number.isFinite(red) || red < 0 || red > 100) { setErr("Ermäßigung muss zwischen 0 und 100 % liegen."); return; }
+    }
     try {
-      await api(`${base}/tarife`, { method: "POST", body: JSON.stringify({ gueltig_ab: mAb, netzbetreiber: mNb, lieferant_name: mLief, produkt_name: mProd, tarif }) });
-      setMsg("Referenzwerte gespeichert."); setForm({}); await laden();
+      await api(`${base}/tarife`, { method: "POST", body: JSON.stringify({
+        gueltig_ab: mAb, netzbetreiber: mNb, lieferant_name: mLief, produkt_name: mProd, tarif, netz_reduktion_pct: red,
+        netzentgelte_fingerprint: mVorschlag?.fingerprint ?? "",
+      }) });
+      setMsg("Referenzwerte gespeichert."); setForm({}); setMRed(""); setMVorschlag(null); setNetzNeu((x) => x + 1); await laden();
     } catch (e) { setErr((e as Error).message); }
   }
   async function loeschen(id: string) {
     if (!confirm("Diese Referenzwerte löschen?")) return;
-    try { await api(`${base}/tarife/${id}`, { method: "DELETE" }); await laden(); } catch (e) { setErr((e as Error).message); }
+    try { await api(`${base}/tarife/${id}`, { method: "DELETE" }); setNetzNeu((x) => x + 1); await laden(); } catch (e) { setErr((e as Error).message); }
   }
 
   if (!d) return <p className="text-sm text-slate-500">{err ?? "Lade…"}</p>;
@@ -165,6 +188,8 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
   return (
     <div className="space-y-6">
       {(msg || err) && <p className={`text-sm ${err ? "text-red-600" : "text-green-700"}`}>{err ?? msg}</p>}
+
+      <NetzentgelteHinweis eegId={eegId} isAdmin={isAdmin} neuLaden={netzNeu} onGeaendert={laden} onEigeneWerte={eigeneWerte} />
 
       <section className={card}>
         <h2 className="text-base font-semibold text-slate-900">Mitgliederportal und Regeln für den EEG-Anteil</h2>
@@ -196,7 +221,8 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
         </div>
         <p className="mt-2 text-xs text-slate-500">
           Automatisch aus Gemeinschaftstyp {d.gemeinschaft_typ} und ECType {d.share_type}: EEG lokal (RC_L) 57 %, regional (RC_R) 28 %, andere Typen 0 %.
-          Elektrizitätsabgabe entfällt bei EEG und GEA, nicht bei BEG.
+          Elektrizitätsabgabe entfällt bei EEG und GEA, nicht bei BEG. Hat eine Zeile der Referenzwerte eine eigene Ermäßigung
+          (z. B. aus einer neuen Verordnung), gilt diese ab ihrem Datum.
         </p>
         {isAdmin && <button onClick={regelnSpeichern} className="mt-4 rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700">Speichern</button>}
       </section>
@@ -289,14 +315,18 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
         {d.tarife.length === 0 ? <p className="mt-2 text-sm text-slate-600">Noch keine. Ohne Referenzwerte rechnet der Vergleich nicht.</p> : (
           <div className="mt-3 overflow-x-auto">
             <table className="w-full min-w-[640px] text-sm">
-              <thead><tr className="text-left text-xs text-slate-500"><th className="py-1">Gültig ab</th><th>Netzbetreiber</th><th>Quelle</th><th className="text-right">Netz Arbeit</th><th className="text-right">Lieferant</th><th className="text-right">Einspeisung</th><th className="text-right">Markt (günstigst / Ø)</th><th /></tr></thead>
+              <thead><tr className="text-left text-xs text-slate-500"><th className="py-1">Gültig ab</th><th>Netzbetreiber</th><th>Quelle</th><th className="text-right">Netz Arbeit</th><th className="text-right">Ermäßigung</th><th className="text-right">Lieferant</th><th className="text-right">Einspeisung</th><th className="text-right">Markt (günstigst / Ø)</th><th /></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {d.tarife.map((z) => (
                   <tr key={z.id}>
                     <td className="py-1">{z.gueltig_ab}</td>
                     <td>{z.netzbetreiber || "alle"}</td>
-                    <td>{z.quelle === "econtrol" ? `E-Control${z.plz ? ` (PLZ ${z.plz})` : ""}` : "von Hand"}</td>
+                    <td title={z.netz_quelle || undefined}>
+                      {z.quelle === "econtrol" ? `E-Control${z.plz ? ` (PLZ ${z.plz})` : ""}` : z.quelle === "netzentgelte" ? "Datenquelle Netzentgelte" : "von Hand"}
+                      {z.netz_quelle && z.quelle !== "netzentgelte" && <span className="block text-xs text-slate-500">Netz: Datenquelle</span>}
+                    </td>
                     <td className="text-right">{ct(z.tarif.netz_arbeit_ct_kwh)}</td>
+                    <td className="text-right">{z.netz_reduktion_pct == null ? <span className="text-slate-400">Regel</span> : `${String(z.netz_reduktion_pct).replace(".", ",")} %`}</td>
                     <td className="text-right" title={`${z.lieferant_name} ${z.produkt_name}`}>{ct(z.tarif.lieferant_ct_kwh)}</td>
                     <td className="text-right">{ct(z.tarif.einspeise_ct_kwh)}</td>
                     <td className="text-right">{z.tarif.markt_min_ct_kwh ? `${ct(z.tarif.markt_min_ct_kwh)} / ${ct(z.tarif.markt_avg_ct_kwh ?? 0)}` : "–"}</td>
@@ -315,14 +345,23 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
       </section>
 
       {isAdmin && (
-        <section className={card}>
+        <section id="referenzwerte-von-hand" className={card}>
           <h2 className="text-base font-semibold text-slate-900">Referenzwerte von Hand</h2>
           <p className="mt-1 text-xs text-slate-500">Alle Werte netto. Gleiche Kombination aus „gültig ab“ und Netzbetreiber überschreibt die bestehende Zeile.</p>
+          {mVorschlag && (
+            <p className="mt-2 rounded bg-blue-50 px-3 py-2 text-sm text-blue-800">
+              Vorbefüllt mit den neuen Netzentgelten ab {mVorschlag.gueltig_ab}. Werte prüfen, anpassen und speichern; die Meldung gilt dann als erledigt.{" "}
+              <button onClick={() => { setMVorschlag(null); setForm({}); setMRed(""); }} className="underline">Verwerfen</button>
+            </p>
+          )}
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             <label className="text-sm text-slate-700">Gültig ab<input type="date" className={inp} value={mAb} onChange={(e) => setMAb(e.target.value)} /></label>
             <label className="text-sm text-slate-700">Nur für Netzbetreiber (optional)<input className={inp} value={mNb} onChange={(e) => setMNb(e.target.value)} maxLength={8} /></label>
             <label className="text-sm text-slate-700">Richtwert: Lieferant<input className={inp} value={mLief} onChange={(e) => setMLief(e.target.value)} /></label>
             <label className="text-sm text-slate-700">Richtwert: Produkt<input className={inp} value={mProd} onChange={(e) => setMProd(e.target.value)} /></label>
+            <label className="text-sm text-slate-700">EEG-Ermäßigung Netz-Arbeitspreis ab diesem Datum (%, optional)
+              <input className={inp} inputMode="decimal" value={mRed} placeholder="leer = Regel oben" onChange={(e) => setMRed(e.target.value)} />
+            </label>
             {FELDER.map((x) => (
               <label key={x.key} className="text-sm text-slate-700">{x.label}
                 <input className={inp} inputMode="decimal" value={form[x.key] ?? ""} placeholder={x.key === "ust_pct" ? "20" : "0"}

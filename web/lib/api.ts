@@ -752,6 +752,15 @@ export async function listGapAlerts(token: string, eegId: string): Promise<Meter
   return apiFetch<MeterPointGap[]>(`/eegs/${eegId}/gap-alerts`, token);
 }
 
+// Neue Netzentgelte aus der Datenquelle, die die EEG noch nicht übernommen oder verschoben hat
+// (Kostenvergleich, handler/kostenvergleich_netzentgelte.go).
+export async function getNetzentgelteOffen(token: string, eegId: string): Promise<{ offen: number; gueltig_ab?: string; entwurf: boolean }> {
+  const d = await apiFetch<{ offen_anzahl: number; pakete: { zustand: string; gueltig_ab: string; status: string }[] }>(
+    `/eegs/${eegId}/kostenvergleich/netzentgelte`, token);
+  const offen = (d.pakete || []).filter((p) => p.zustand === "offen");
+  return { offen: d.offen_anzahl, gueltig_ab: offen[0]?.gueltig_ab, entwurf: offen.length > 0 && offen.every((p) => p.status === "entwurf") };
+}
+
 export interface EEGMeterParticipation {
   id: string;
   eeg_id: string;

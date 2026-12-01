@@ -40,6 +40,7 @@ import (
 	"github.com/lutzerb/eegabrechnung/internal/handler"
 	"github.com/lutzerb/eegabrechnung/internal/mailqueue"
 	apimiddleware "github.com/lutzerb/eegabrechnung/internal/middleware"
+	"github.com/lutzerb/eegabrechnung/internal/netzentgelte"
 	"github.com/lutzerb/eegabrechnung/internal/repository"
 	httpSwagger "github.com/swaggo/http-swagger/v2"
 )
@@ -157,6 +158,11 @@ func main() {
 	portalHandler.SetBillingService(billingSvc)
 	// Kostenvergleich mit und ohne EEG (handler/kostenvergleich.go).
 	kostenvergleichHandler := handler.NewKostenvergleichHandler(repository.NewKostenvergleichRepository(pool), eegRepo, memberRepo, readingRepo, billingSvc, portalHandler, encKey, econtrolEnvZugang())
+	// Netzentgelte aus der gemeinsamen Datenquelle (NETZENTGELTE_URL, „off“ = aus).
+	if u := getEnv("NETZENTGELTE_URL", netzentgelte.StandardURL); u != "off" {
+		kostenvergleichHandler.SetNetzentgelteQuelle(u, &http.Client{Timeout: 30 * time.Second})
+		go kostenvergleichHandler.RunNetzentgelte(ctx)
+	}
 	// App-Schnittstelle Stufe 1, Tab „App verbinden“ (Standard: aus).
 	appConnectCfg, appConnectErr := handler.LoadAppConnectConfig(os.Getenv)
 	if appConnectErr != nil {
@@ -471,6 +477,11 @@ func main() {
 		r.Get("/eegs/{eegID}/kostenvergleich/gesamt", kostenvergleichHandler.GetGesamt)
 		r.Get("/eegs/{eegID}/kostenvergleich/econtrol-zugang", kostenvergleichHandler.GetEControlZugang)
 		r.Put("/eegs/{eegID}/kostenvergleich/econtrol-zugang", kostenvergleichHandler.PutEControlZugang)
+		r.Get("/eegs/{eegID}/kostenvergleich/netzentgelte", kostenvergleichHandler.GetNetzentgelte)
+		r.Put("/eegs/{eegID}/kostenvergleich/netzentgelte/auswahl", kostenvergleichHandler.PutNetzAuswahl)
+		r.Post("/eegs/{eegID}/kostenvergleich/netzentgelte/aktualisieren", kostenvergleichHandler.PostNetzAktualisieren)
+		r.Post("/eegs/{eegID}/kostenvergleich/netzentgelte/{fingerprint}/uebernehmen", kostenvergleichHandler.PostNetzUebernehmen)
+		r.Post("/eegs/{eegID}/kostenvergleich/netzentgelte/{fingerprint}/spaeter", kostenvergleichHandler.PostNetzSpaeter)
 		r.Delete("/eegs/{eegID}/kostenvergleich/econtrol-zugang", kostenvergleichHandler.DeleteEControlZugang)
 		r.Post("/eegs/{eegID}/kostenvergleich/econtrol-zugang/pruefen", kostenvergleichHandler.PruefeEControlZugang)
 		r.Get("/eegs/{eegID}/members/{memberID}/kostenvergleich", kostenvergleichHandler.GetMemberKostenvergleich)
