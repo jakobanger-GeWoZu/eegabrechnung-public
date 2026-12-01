@@ -7,6 +7,7 @@ import Link from "next/link";
 import { MeterPointStatusBadge } from "@/components/meter-point-status-badge";
 import AustrittDialog from "./AustrittDialog";
 import DeleteMeterPointButton from "./DeleteMeterPointButton";
+import KostenvergleichKarte from "./KostenvergleichKarte";
 
 interface Props {
   params: Promise<{ eegId: string; memberId: string }>;
@@ -516,6 +517,9 @@ export default async function MemberDetailPage({ params }: Props) {
           </div>
         )}
       </div>
+
+      {/* Kostenvergleich mit und ohne EEG */}
+      <KostenvergleichKarte eegId={eegId} memberId={memberId} />
 
       {/* Invoices */}
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
