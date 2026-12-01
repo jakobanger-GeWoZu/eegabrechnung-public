@@ -1,0 +1,748 @@
+package handler
+
+// Kostenvergleich mit und ohne EEG (Migration 20261201120000, Rechenkern in
+// internal/kostenvergleich). Je Mitglied und Monat: was Lieferant, Netzbetreiber und
+// EEG verrechnen sollten, was es ohne EEG gekostet hätte, und für Erzeuger der Erlös
+// mit und ohne EEG.
+//
+// Mengen aus den Messdaten (ohne L3), EEG-Beträge aus dem Probelauf der Abrechnung
+// (wie „Bisher offener Betrag“), Preise aus kostenvergleich_tarife (E-Control-
+// Tarifkalkulator oder von Hand) und dem Vertrag des Mitglieds.
+//
+// Verwaltung: Karte auf der Mitgliedsseite und Einstellungen. Portal: Tab „Kosten“,
+// nur mit eegs.kostenvergleich_portal_enabled (Standard aus — erst nach Freigabe der
+// Darstellung durch E-Control einschalten), sonst 404.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"math"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/lutzerb/eegabrechnung/internal/billing"
+	"github.com/lutzerb/eegabrechnung/internal/domain"
+	"github.com/lutzerb/eegabrechnung/internal/econtrol"
+	"github.com/lutzerb/eegabrechnung/internal/kostenvergleich"
+	"github.com/lutzerb/eegabrechnung/internal/repository"
+)
+
+// KostenvergleichHandler bündelt Verwaltungs- und Portal-Endpunkte.
+type KostenvergleichHandler struct {
+	repo        *repository.KostenvergleichRepository
+	eegRepo     *repository.EEGRepository
+	memberRepo  *repository.MemberRepository
+	readingRepo *repository.ReadingRepository
+	biller      openBalanceBiller
+	portal      *MemberPortalHandler
+	ec          TarifkalkulatorClient // nil = E-Control nicht eingerichtet
+}
+
+func NewKostenvergleichHandler(repo *repository.KostenvergleichRepository, eegRepo *repository.EEGRepository,
+	memberRepo *repository.MemberRepository, readingRepo *repository.ReadingRepository,
+	biller *billing.Service, portal *MemberPortalHandler, ec TarifkalkulatorClient) *KostenvergleichHandler {
+	h := &KostenvergleichHandler{repo: repo, eegRepo: eegRepo, memberRepo: memberRepo, readingRepo: readingRepo, portal: portal, ec: ec}
+	if biller != nil {
+		h.biller = biller
+	}
+	return h
+}
+
+// ---------------------------------------------------------------------------
+// Ergebnis
+
+type kvMonat struct {
+	Monat     string                      `json:"monat"` // YYYY-MM
+	Von       string                      `json:"von"`
+	Bis       string                      `json:"bis"`
+	Mengen    kostenvergleich.Mengen      `json:"mengen"`
+	EEG       kostenvergleich.EEGBetraege `json:"eeg"`
+	Ergebnis  kostenvergleich.Ergebnis    `json:"ergebnis"`
+	TarifID   *uuid.UUID                  `json:"tarif_id,omitempty"`
+	Gerechnet bool                        `json:"gerechnet"` // false = keine Referenzwerte für den Monat
+}
+
+type kvAnnahmeLieferant struct {
+	Quelle   string  `json:"quelle"` // mitglied | richtwert | fehlt
+	Name     string  `json:"name"`
+	Produkt  string  `json:"produkt"`
+	CtKwh    float64 `json:"ct_kwh"`
+	GrundEur float64 `json:"grund_eur_jahr"`
+}
+
+type kvAnnahmeEinspeisung struct {
+	Quelle string  `json:"quelle"` // mitglied | richtwert | fehlt
+	CtKwh  float64 `json:"ct_kwh"`
+}
+
+type kvTarifInfo struct {
+	ID            uuid.UUID             `json:"id"`
+	Quelle        string                `json:"quelle"`
+	GueltigAb     string                `json:"gueltig_ab"`
+	Netzbetreiber string                `json:"netzbetreiber"`
+	AbgerufenAm   *time.Time            `json:"abgerufen_am,omitempty"`
+	Tarif         kostenvergleich.Tarif `json:"tarif"`
+}
+
+type kvAntwort struct {
+	Jahr                int                      `json:"jahr"`
+	Von                 string                   `json:"von,omitempty"`
+	Bis                 string                   `json:"bis,omitempty"`
+	HatDaten            bool                     `json:"hat_daten"`
+	Verbraucher         bool                     `json:"verbraucher"`
+	Erzeuger            bool                     `json:"erzeuger"`
+	Summe               kostenvergleich.Ergebnis `json:"summe"`
+	SummeMengen         kostenvergleich.Mengen   `json:"summe_mengen"`
+	Monate              []kvMonat                `json:"monate"`
+	Regeln              kostenvergleich.Regeln   `json:"regeln"`
+	Gemeinschaft        string                   `json:"gemeinschaft_typ"`
+	ShareType           string                   `json:"share_type"`
+	Lieferant           kvAnnahmeLieferant       `json:"lieferant"`
+	Einspeisung         kvAnnahmeEinspeisung     `json:"einspeisung"`
+	Tarife              []kvTarifInfo            `json:"tarife"` // verwendete Referenzwerte
+	Vertrag             repository.KVMitglied    `json:"vertrag"`
+	PLZ                 string                   `json:"plz"`
+	Netzbetreiber       []string                 `json:"netzbetreiber"`
+	DatenquelleEControl bool                     `json:"datenquelle_econtrol"`
+	Hinweise            []string                 `json:"hinweise"`
+}
+
+// regelnFuer: Einstellungen der EEG überschreiben die abgeleiteten Regeln.
+func (h *KostenvergleichHandler) regelnFuer(ctx context.Context, eeg *domain.EEG, e repository.KVEinstellungen) (kostenvergleich.Regeln, string) {
+	share := h.eegRepo.ResolveShareType(ctx, eeg)
+	r := kostenvergleich.StandardRegeln(eeg.GemeinschaftTyp, share)
+	if e.NetzReduktionPct != nil {
+		r.NetzReduktionPct = *e.NetzReduktionPct
+	}
+	if e.ElAbgabeBefreit != nil {
+		r.ElAbgabeBefreit = *e.ElAbgabeBefreit
+	}
+	if e.FoerderbeitragBefreit != nil {
+		r.FoerderbeitragBefreit = *e.FoerderbeitragBefreit
+	}
+	return r, share
+}
+
+// tarifFuerMonat: die neueste Zeile mit gueltig_ab ≤ Monatsbeginn, passender
+// Netzbetreiber vor allgemeiner Zeile (”).
+func tarifFuerMonat(tarife []repository.KVTarifZeile, nb []string, monatsbeginn string) *repository.KVTarifZeile {
+	passt := func(n string) int {
+		if n == "" {
+			return 1
+		}
+		for _, x := range nb {
+			if x == n {
+				return 2
+			}
+		}
+		return 0
+	}
+	var best *repository.KVTarifZeile
+	for i := range tarife {
+		t := &tarife[i]
+		p := passt(t.Netzbetreiber)
+		if p == 0 || t.GueltigAb > monatsbeginn {
+			continue
+		}
+		if best == nil || p > passt(best.Netzbetreiber) || (p == passt(best.Netzbetreiber) && t.GueltigAb > best.GueltigAb) {
+			best = t
+		}
+	}
+	return best
+}
+
+var errKVMemberFremd = errors.New("member not in eeg")
+
+// rechne baut den Vergleich eines Mitglieds für ein Kalenderjahr.
+func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, memberID uuid.UUID, jahr int) (kvAntwort, error) {
+	loc := viennaLoc
+	resp := kvAntwort{Jahr: jahr, Monate: []kvMonat{}, Tarife: []kvTarifInfo{}, Hinweise: []string{}, Netzbetreiber: []string{}}
+
+	member, err := h.memberRepo.GetByID(ctx, memberID)
+	if err != nil || member == nil || member.EegID != eeg.ID {
+		return resp, errKVMemberFremd
+	}
+	einst, err := h.repo.GetEinstellungen(ctx, eeg.ID)
+	if err != nil {
+		return resp, err
+	}
+	resp.Regeln, resp.ShareType = h.regelnFuer(ctx, eeg, einst)
+	resp.Gemeinschaft = eeg.GemeinschaftTyp
+	tarife, err := h.repo.ListTarife(ctx, eeg.ID)
+	if err != nil {
+		return resp, err
+	}
+	vertrag, err := h.repo.GetMitglied(ctx, memberID)
+	if err != nil {
+		return resp, err
+	}
+	resp.Vertrag = vertrag
+	plz, nb, err := h.repo.MitgliedPLZUndNetzbetreiber(ctx, memberID)
+	if err != nil {
+		return resp, err
+	}
+	resp.PLZ = plz
+	if nb != nil {
+		resp.Netzbetreiber = nb
+	}
+
+	// Zeitraum: Kalenderjahr, begrenzt auf die gelieferten Daten (letzter vollständiger Tag).
+	first, last, err := h.readingRepo.MemberDataWindow(ctx, eeg.ID, memberID)
+	if err != nil {
+		return resp, err
+	}
+	von := time.Date(jahr, 1, 1, 0, 0, 0, 0, loc)
+	bis := time.Date(jahr, 12, 31, 23, 59, 59, 0, loc)
+	if first == nil || last == nil {
+		return resp, nil
+	}
+	if f := first.In(loc); f.After(von) {
+		von = time.Date(f.Year(), f.Month(), f.Day(), 0, 0, 0, 0, loc)
+	}
+	l := last.Add(15 * time.Minute).In(loc)
+	if lastDay := time.Date(l.Year(), l.Month(), l.Day()-1, 23, 59, 59, 0, loc); lastDay.Before(bis) {
+		bis = lastDay
+	}
+	if !von.Before(bis) {
+		return resp, nil
+	}
+
+	rows, err := h.readingRepo.GetMemberEnergy(ctx, memberID, von, bis, "month", false)
+	if err != nil {
+		return resp, err
+	}
+	mengen := map[string]repository.PortalEnergyRow{}
+	for _, r := range rows {
+		mengen[r.Period] = r
+	}
+
+	richtwertFehlt, einspeiseFehlt, tarifFehlt := false, false, false
+	for m := time.Date(von.Year(), von.Month(), 1, 0, 0, 0, 0, loc); !m.After(bis); m = m.AddDate(0, 1, 0) {
+		key := m.Format("2006-01")
+		row, ok := mengen[key]
+		if !ok {
+			continue
+		}
+		mVon, mBis := m, m.AddDate(0, 1, 0).Add(-time.Second)
+		if mVon.Before(von) {
+			mVon = von
+		}
+		if mBis.After(bis) {
+			mBis = bis
+		}
+		tageImMonat := float64(m.AddDate(0, 1, 0).Sub(m).Hours()) / 24
+		tage := math.Round(mBis.Add(time.Second).Sub(mVon).Hours()/24*100) / 100
+		mg := kostenvergleich.Mengen{
+			VerbrauchKwh: row.WhTotalConsumption, EEGBezugKwh: row.WhCommunity,
+			ErzeugungKwh: row.WhTotalGeneration, EEGEinspeisungKwh: row.WhCommunityGen,
+			Monatsanteil: math.Min(tage/tageImMonat, 1),
+		}
+		if mg.VerbrauchKwh > 0 {
+			resp.Verbraucher = true
+		}
+		if mg.ErzeugungKwh > 0 {
+			resp.Erzeuger = true
+		}
+
+		var eegBetr kostenvergleich.EEGBetraege
+		if h.biller != nil {
+			res, err := h.biller.RunBilling(ctx, eeg.ID, billing.RunOptions{
+				PeriodStart: mVon, PeriodEnd: mBis, MemberIDs: []uuid.UUID{memberID}, Preview: true, SkipPDF: true,
+			})
+			if err != nil && !errors.Is(err, billing.ErrNoReadings) {
+				slog.Error("kostenvergleich: preview", "error", err, "member_id", memberID, "monat", key)
+				return resp, err
+			}
+			if res != nil {
+				for _, inv := range res.Invoices {
+					if inv.MemberID == memberID {
+						eegBetr.BezugEur += inv.ConsumptionNetAmount + inv.ConsumptionVatAmount
+						eegBetr.GutschriftEur += inv.GenerationNetAmount + inv.GenerationVatAmount
+					}
+				}
+			}
+		}
+
+		km := kvMonat{Monat: key, Von: mVon.Format("2006-01-02"), Bis: mBis.Format("2006-01-02"), Mengen: mg, EEG: eegBetr}
+		tz := tarifFuerMonat(tarife, nb, m.Format("2006-01-02"))
+		if tz == nil {
+			tarifFehlt = true
+			resp.Monate = append(resp.Monate, km)
+			continue
+		}
+		t := tz.Tarif
+		if vertrag.LieferantCtKwh != nil {
+			t.LieferantCtKwh = *vertrag.LieferantCtKwh
+		} else if t.LieferantCtKwh <= 0 {
+			richtwertFehlt = true
+		}
+		if vertrag.LieferantGrundEur != nil {
+			t.LieferantGrundEur = *vertrag.LieferantGrundEur
+		}
+		if vertrag.EinspeiseCtKwh != nil {
+			t.EinspeiseCtKwh = *vertrag.EinspeiseCtKwh
+		} else if t.EinspeiseCtKwh <= 0 && mg.ErzeugungKwh > 0 {
+			einspeiseFehlt = true
+		}
+		km.Ergebnis = kostenvergleich.Runde(kostenvergleich.Rechne(mg, t, resp.Regeln, eegBetr))
+		km.Gerechnet = true
+		id := tz.ID
+		km.TarifID = &id
+		resp.Monate = append(resp.Monate, km)
+		resp.Summe = kostenvergleich.Addiere(resp.Summe, km.Ergebnis)
+		resp.SummeMengen.VerbrauchKwh += mg.VerbrauchKwh
+		resp.SummeMengen.EEGBezugKwh += mg.EEGBezugKwh
+		resp.SummeMengen.ErzeugungKwh += mg.ErzeugungKwh
+		resp.SummeMengen.EEGEinspeisungKwh += mg.EEGEinspeisungKwh
+		resp.SummeMengen.Monatsanteil += mg.Monatsanteil
+
+		seen := false
+		for _, x := range resp.Tarife {
+			if x.ID == tz.ID {
+				seen = true
+			}
+		}
+		if !seen {
+			resp.Tarife = append(resp.Tarife, kvTarifInfo{ID: tz.ID, Quelle: tz.Quelle, GueltigAb: tz.GueltigAb,
+				Netzbetreiber: tz.Netzbetreiber, AbgerufenAm: tz.AbgerufenAm, Tarif: tz.Tarif})
+			if tz.Quelle == "econtrol" {
+				resp.DatenquelleEControl = true
+			}
+		}
+	}
+	resp.Summe = kostenvergleich.Runde(resp.Summe)
+	resp.HatDaten = len(resp.Monate) > 0
+	resp.Von, resp.Bis = von.Format("2006-01-02"), bis.Format("2006-01-02")
+
+	// Annahmen für die Anzeige: Richtwert des neuesten verwendeten Tarifs.
+	var ref *repository.KVTarifZeile
+	if n := len(resp.Monate); n > 0 {
+		ref = tarifFuerMonat(tarife, nb, resp.Monate[n-1].Monat+"-01")
+	}
+	resp.Lieferant = kvAnnahmeLieferant{Quelle: "fehlt"}
+	if vertrag.LieferantCtKwh != nil {
+		resp.Lieferant = kvAnnahmeLieferant{Quelle: "mitglied", Name: vertrag.LieferantName, Produkt: vertrag.ProduktName, CtKwh: *vertrag.LieferantCtKwh}
+		if vertrag.LieferantGrundEur != nil {
+			resp.Lieferant.GrundEur = *vertrag.LieferantGrundEur
+		} else if ref != nil {
+			resp.Lieferant.GrundEur = ref.Tarif.LieferantGrundEur
+		}
+	} else if ref != nil && ref.Tarif.LieferantCtKwh > 0 {
+		resp.Lieferant = kvAnnahmeLieferant{Quelle: "richtwert", Name: ref.LieferantName, Produkt: ref.ProduktName,
+			CtKwh: ref.Tarif.LieferantCtKwh, GrundEur: ref.Tarif.LieferantGrundEur}
+	}
+	resp.Einspeisung = kvAnnahmeEinspeisung{Quelle: "fehlt"}
+	if vertrag.EinspeiseCtKwh != nil {
+		resp.Einspeisung = kvAnnahmeEinspeisung{Quelle: "mitglied", CtKwh: *vertrag.EinspeiseCtKwh}
+	} else if ref != nil && ref.Tarif.EinspeiseCtKwh > 0 {
+		resp.Einspeisung = kvAnnahmeEinspeisung{Quelle: "richtwert", CtKwh: ref.Tarif.EinspeiseCtKwh}
+	}
+
+	if tarifFehlt {
+		resp.Hinweise = append(resp.Hinweise, "Für einzelne Monate fehlen Netz- und Abgabenwerte (Referenzwerte der EEG); diese Monate sind nicht gerechnet.")
+	}
+	if richtwertFehlt {
+		resp.Hinweise = append(resp.Hinweise, "Es fehlt ein Lieferantenpreis: weder ein eigener Vertrag noch ein Richtwert ist hinterlegt.")
+	}
+	if einspeiseFehlt {
+		resp.Hinweise = append(resp.Hinweise, "Es fehlt ein Einspeisepreis für den Verkauf an einen Abnehmer; der Erlös ohne EEG ist daher 0.")
+	}
+	if eeg.FeeBillingMode == "per_invoice" {
+		resp.Hinweise = append(resp.Hinweise, "Die EEG verrechnet Fixgebühren einmal je Abrechnungslauf; im Vergleich sind sie je Monat angesetzt.")
+	}
+	return resp, nil
+}
+
+func kvJahr(r *http.Request) (int, bool) {
+	now := time.Now().In(viennaLoc)
+	s := r.URL.Query().Get("jahr")
+	if s == "" {
+		return now.Year(), true
+	}
+	j, err := strconv.Atoi(s)
+	if err != nil || j < 2000 || j > now.Year() {
+		return 0, false
+	}
+	return j, true
+}
+
+func writeKV(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// ---------------------------------------------------------------------------
+// Verwaltung
+
+// GetMemberKostenvergleich: GET /eegs/{eegID}/members/{memberID}/kostenvergleich?jahr=
+func (h *KostenvergleichHandler) GetMemberKostenvergleich(w http.ResponseWriter, r *http.Request) {
+	_, eeg, ok := requireEEGAccess(w, r, h.eegRepo)
+	if !ok {
+		return
+	}
+	memberID, err := uuid.Parse(chi.URLParam(r, "memberID"))
+	if err != nil {
+		jsonError(w, "invalid member ID", http.StatusBadRequest)
+		return
+	}
+	jahr, ok := kvJahr(r)
+	if !ok {
+		jsonError(w, "invalid jahr", http.StatusBadRequest)
+		return
+	}
+	resp, err := h.rechne(r.Context(), eeg, memberID, jahr)
+	if errors.Is(err, errKVMemberFremd) {
+		jsonError(w, "member not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		slog.Error("kostenvergleich", "error", err, "member_id", memberID)
+		jsonError(w, "calculation error", http.StatusInternalServerError)
+		return
+	}
+	writeKV(w, resp)
+}
+
+type kvVertragBody struct {
+	LieferantName     string   `json:"lieferant_name"`
+	ProduktName       string   `json:"produkt_name"`
+	LieferantCtKwh    *float64 `json:"lieferant_ct_kwh"`
+	LieferantGrundEur *float64 `json:"lieferant_grund_eur_jahr"`
+	EinspeiseCtKwh    *float64 `json:"einspeise_ct_kwh"`
+}
+
+func (b kvVertragBody) pruefe() (repository.KVMitglied, string) {
+	inRange := func(p *float64, max float64) bool { return p == nil || (*p >= 0 && *p <= max && !math.IsNaN(*p)) }
+	if !inRange(b.LieferantCtKwh, 200) || !inRange(b.EinspeiseCtKwh, 200) || !inRange(b.LieferantGrundEur, 2000) {
+		return repository.KVMitglied{}, "Preise: ct/kWh zwischen 0 und 200, Grundpreis zwischen 0 und 2000 €"
+	}
+	name, prod := strings.TrimSpace(b.LieferantName), strings.TrimSpace(b.ProduktName)
+	if len([]rune(name)) > 100 || len([]rune(prod)) > 150 {
+		return repository.KVMitglied{}, "Name zu lang"
+	}
+	return repository.KVMitglied{LieferantName: name, ProduktName: prod, LieferantCtKwh: b.LieferantCtKwh,
+		LieferantGrundEur: b.LieferantGrundEur, EinspeiseCtKwh: b.EinspeiseCtKwh}, ""
+}
+
+// PutMemberVertrag: PUT /eegs/{eegID}/members/{memberID}/kostenvergleich/vertrag
+func (h *KostenvergleichHandler) PutMemberVertrag(w http.ResponseWriter, r *http.Request) {
+	_, eeg, ok := requireEEGAccess(w, r, h.eegRepo)
+	if !ok {
+		return
+	}
+	memberID, err := uuid.Parse(chi.URLParam(r, "memberID"))
+	if err != nil {
+		jsonError(w, "invalid member ID", http.StatusBadRequest)
+		return
+	}
+	member, err := h.memberRepo.GetByID(r.Context(), memberID)
+	if err != nil || member == nil || member.EegID != eeg.ID {
+		jsonError(w, "member not found", http.StatusNotFound)
+		return
+	}
+	var body kvVertragBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		jsonError(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	v, msg := body.pruefe()
+	if msg != "" {
+		jsonError(w, msg, http.StatusBadRequest)
+		return
+	}
+	v.GeaendertVon = "verwaltung"
+	if err := h.repo.SetMitglied(r.Context(), memberID, v); err != nil {
+		jsonError(w, "failed to save", http.StatusInternalServerError)
+		return
+	}
+	saved, _ := h.repo.GetMitglied(r.Context(), memberID)
+	jsonOK(w, saved)
+}
+
+type kvEinstellungenAntwort struct {
+	Einstellungen repository.KVEinstellungen `json:"einstellungen"`
+	Abgeleitet    kostenvergleich.Regeln     `json:"abgeleitet"`
+	Wirksam       kostenvergleich.Regeln     `json:"wirksam"`
+	Gemeinschaft  string                     `json:"gemeinschaft_typ"`
+	ShareType     string                     `json:"share_type"`
+	Tarife        []repository.KVTarifZeile  `json:"tarife"`
+	EControl      kvEControlStatus           `json:"econtrol"`
+}
+
+type kvEControlStatus struct {
+	Konfiguriert bool                      `json:"konfiguriert"`
+	Testumgebung bool                      `json:"testumgebung"`
+	Abrufe       []repository.KVAbrufMonat `json:"abrufe"`
+}
+
+func (h *KostenvergleichHandler) einstellungenAntwort(ctx context.Context, eeg *domain.EEG) (kvEinstellungenAntwort, error) {
+	e, err := h.repo.GetEinstellungen(ctx, eeg.ID)
+	if err != nil {
+		return kvEinstellungenAntwort{}, err
+	}
+	wirksam, share := h.regelnFuer(ctx, eeg, e)
+	tarife, err := h.repo.ListTarife(ctx, eeg.ID)
+	if err != nil {
+		return kvEinstellungenAntwort{}, err
+	}
+	st := kvEControlStatus{Abrufe: []repository.KVAbrufMonat{}}
+	if h.ec != nil && h.ec.Konfiguriert() {
+		st.Konfiguriert = true
+		st.Testumgebung = h.ec.Testumgebung()
+		if a, err := h.repo.EControlAbrufe(ctx); err == nil {
+			st.Abrufe = a
+		}
+	}
+	return kvEinstellungenAntwort{Einstellungen: e, Abgeleitet: kostenvergleich.StandardRegeln(eeg.GemeinschaftTyp, share),
+		Wirksam: wirksam, Gemeinschaft: eeg.GemeinschaftTyp, ShareType: share, Tarife: tarife, EControl: st}, nil
+}
+
+// GetEinstellungen: GET /eegs/{eegID}/kostenvergleich/einstellungen
+func (h *KostenvergleichHandler) GetEinstellungen(w http.ResponseWriter, r *http.Request) {
+	_, eeg, ok := requireEEGAccess(w, r, h.eegRepo)
+	if !ok {
+		return
+	}
+	resp, err := h.einstellungenAntwort(r.Context(), eeg)
+	if err != nil {
+		jsonError(w, "query error", http.StatusInternalServerError)
+		return
+	}
+	writeKV(w, resp)
+}
+
+// PutEinstellungen: PUT /eegs/{eegID}/kostenvergleich/einstellungen (nur Admins).
+func (h *KostenvergleichHandler) PutEinstellungen(w http.ResponseWriter, r *http.Request) {
+	_, eeg, ok := requireAdminEEGAccess(w, r, h.eegRepo)
+	if !ok {
+		return
+	}
+	var body repository.KVEinstellungen
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		jsonError(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if p := body.NetzReduktionPct; p != nil && (*p < 0 || *p > 100 || math.IsNaN(*p)) {
+		jsonError(w, "netz_reduktion_pct muss zwischen 0 und 100 liegen", http.StatusBadRequest)
+		return
+	}
+	if err := h.repo.SetEinstellungen(r.Context(), eeg.ID, body); err != nil {
+		jsonError(w, "failed to save", http.StatusInternalServerError)
+		return
+	}
+	resp, err := h.einstellungenAntwort(r.Context(), eeg)
+	if err != nil {
+		jsonError(w, "query error", http.StatusInternalServerError)
+		return
+	}
+	writeKV(w, resp)
+}
+
+type kvTarifBody struct {
+	Netzbetreiber string                `json:"netzbetreiber"`
+	GueltigAb     string                `json:"gueltig_ab"`
+	PLZ           string                `json:"plz"`
+	LieferantName string                `json:"lieferant_name"`
+	ProduktName   string                `json:"produkt_name"`
+	Tarif         kostenvergleich.Tarif `json:"tarif"`
+}
+
+func pruefeTarif(t kostenvergleich.Tarif) bool {
+	for _, v := range []float64{t.LieferantCtKwh, t.NetzArbeitCtKwh, t.NetzVerlustCtKwh, t.ElAbgabeCtKwh, t.FoerderbeitragCtKwh, t.EinspeiseCtKwh, t.WeitereCtKwh} {
+		if v < 0 || v > 200 || math.IsNaN(v) {
+			return false
+		}
+	}
+	for _, v := range []float64{t.LieferantGrundEur, t.NetzFixEurJahr, t.FoerderpauschaleEur, t.WeitereEurJahr} {
+		if v < 0 || v > 5000 || math.IsNaN(v) {
+			return false
+		}
+	}
+	return t.SonstigeAbgabenPct >= 0 && t.SonstigeAbgabenPct <= 50 && t.UStPct >= 0 && t.UStPct <= 30
+}
+
+func normNetzbetreiber(s string) (string, bool) {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	if s == "" {
+		return "", true
+	}
+	if len(s) != 8 || !strings.HasPrefix(s, "AT") {
+		return "", false
+	}
+	return s, true
+}
+
+// PostTarif: POST /eegs/{eegID}/kostenvergleich/tarife — Referenzwerte von Hand (nur Admins).
+func (h *KostenvergleichHandler) PostTarif(w http.ResponseWriter, r *http.Request) {
+	_, eeg, ok := requireAdminEEGAccess(w, r, h.eegRepo)
+	if !ok {
+		return
+	}
+	var body kvTarifBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		jsonError(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if _, err := time.Parse("2006-01-02", body.GueltigAb); err != nil {
+		jsonError(w, "gueltig_ab muss YYYY-MM-DD sein", http.StatusBadRequest)
+		return
+	}
+	nb, ok := normNetzbetreiber(body.Netzbetreiber)
+	if !ok {
+		jsonError(w, "netzbetreiber: leer oder 8 Zeichen wie AT008100", http.StatusBadRequest)
+		return
+	}
+	if !pruefeTarif(body.Tarif) {
+		jsonError(w, "Werte außerhalb des zulässigen Bereichs", http.StatusBadRequest)
+		return
+	}
+	z, err := h.repo.UpsertTarif(r.Context(), repository.KVTarifZeile{
+		EegID: eeg.ID, Netzbetreiber: nb, GueltigAb: body.GueltigAb, Quelle: "manuell", PLZ: strings.TrimSpace(body.PLZ),
+		LieferantName: strings.TrimSpace(body.LieferantName), ProduktName: strings.TrimSpace(body.ProduktName), Tarif: body.Tarif,
+	})
+	if err != nil {
+		slog.Error("kostenvergleich: tarif speichern", "error", err)
+		jsonError(w, "failed to save", http.StatusInternalServerError)
+		return
+	}
+	jsonOK(w, z)
+}
+
+// DeleteTarif: DELETE /eegs/{eegID}/kostenvergleich/tarife/{tarifID} (nur Admins).
+func (h *KostenvergleichHandler) DeleteTarif(w http.ResponseWriter, r *http.Request) {
+	_, eeg, ok := requireAdminEEGAccess(w, r, h.eegRepo)
+	if !ok {
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "tarifID"))
+	if err != nil {
+		jsonError(w, "invalid id", http.StatusBadRequest)
+		return
+	}
+	found, err := h.repo.DeleteTarif(r.Context(), eeg.ID, id)
+	if err != nil {
+		jsonError(w, "failed to delete", http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		jsonError(w, "not found", http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---------------------------------------------------------------------------
+// Portal
+
+func (h *KostenvergleichHandler) portalEEG(w http.ResponseWriter, r *http.Request) (uuid.UUID, *domain.EEG, bool) {
+	memberID, eegID, ok := h.portal.portalAuth(r)
+	if !ok {
+		jsonError(w, "unauthorized", http.StatusUnauthorized)
+		return uuid.Nil, nil, false
+	}
+	e, err := h.repo.GetEinstellungen(r.Context(), eegID)
+	if err != nil || !e.PortalEnabled {
+		jsonError(w, "not found", http.StatusNotFound)
+		return uuid.Nil, nil, false
+	}
+	eeg, err := h.eegRepo.GetByIDInternal(r.Context(), eegID)
+	if err != nil || eeg == nil {
+		jsonError(w, "not found", http.StatusNotFound)
+		return uuid.Nil, nil, false
+	}
+	return memberID, eeg, true
+}
+
+// PortalSettings: GET /api/v1/public/portal/kostenvergleich/settings → {enabled}
+// Steuert den Tab; kein 404, damit das Portal ohne Fehler im Log prüfen kann.
+func (h *KostenvergleichHandler) PortalSettings(w http.ResponseWriter, r *http.Request) {
+	_, eegID, ok := h.portal.portalAuth(r)
+	if !ok {
+		jsonError(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	e, err := h.repo.GetEinstellungen(r.Context(), eegID)
+	if err != nil {
+		jsonError(w, "query error", http.StatusInternalServerError)
+		return
+	}
+	writeKV(w, map[string]bool{"enabled": e.PortalEnabled})
+}
+
+// PortalGet: GET /api/v1/public/portal/kostenvergleich?jahr=
+func (h *KostenvergleichHandler) PortalGet(w http.ResponseWriter, r *http.Request) {
+	memberID, eeg, ok := h.portalEEG(w, r)
+	if !ok {
+		return
+	}
+	jahr, ok := kvJahr(r)
+	if !ok {
+		jsonError(w, "invalid jahr", http.StatusBadRequest)
+		return
+	}
+	resp, err := h.rechne(r.Context(), eeg, memberID, jahr)
+	if err != nil {
+		slog.Error("kostenvergleich portal", "error", err, "member_id", memberID)
+		jsonError(w, "calculation error", http.StatusInternalServerError)
+		return
+	}
+	writeKV(w, resp)
+}
+
+// PortalPutVertrag: PUT /api/v1/public/portal/kostenvergleich/vertrag
+func (h *KostenvergleichHandler) PortalPutVertrag(w http.ResponseWriter, r *http.Request) {
+	memberID, _, ok := h.portalEEG(w, r)
+	if !ok {
+		return
+	}
+	var body kvVertragBody
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		jsonError(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	v, msg := body.pruefe()
+	if msg != "" {
+		jsonError(w, msg, http.StatusBadRequest)
+		return
+	}
+	v.GeaendertVon = "mitglied"
+	if err := h.repo.SetMitglied(r.Context(), memberID, v); err != nil {
+		jsonError(w, "failed to save", http.StatusInternalServerError)
+		return
+	}
+	saved, _ := h.repo.GetMitglied(r.Context(), memberID)
+	writeKV(w, saved)
+}
+
+// verfügbare Jahre (für die Auswahl): vom ersten Messwert bis heute.
+func kvJahre(first *time.Time) []int {
+	now := time.Now().In(viennaLoc).Year()
+	start := now
+	if first != nil {
+		start = first.In(viennaLoc).Year()
+	}
+	var out []int
+	for y := now; y >= start && y >= now-10; y-- {
+		out = append(out, y)
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(out)))
+	return out
+}
+
+// TarifkalkulatorClient ist die Anbindung an den E-Control-Tarifkalkulator
+// (internal/econtrol). nil oder nicht konfiguriert = nur Referenzwerte von Hand.
+type TarifkalkulatorClient interface {
+	Konfiguriert() bool
+	Testumgebung() bool
+	GridOperators(ctx context.Context, plz int) ([]econtrol.GridOperator, error)
+	RateBezug(ctx context.Context, plz int, g econtrol.GridOperator, kwh float64) (*econtrol.ProductsRating, error)
+	RateEinspeisung(ctx context.Context, plz int, g econtrol.GridOperator, kwh, kwp float64) (*econtrol.ProductsRating, error)
+}
