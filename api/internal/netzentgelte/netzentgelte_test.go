@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -127,5 +128,43 @@ func TestHole(t *testing.T) {
 	}
 	if _, err := Hole(context.Background(), srv.Client(), srv.URL+"/fehlt"); err == nil {
 		t.Error("404 muss ein Fehler sein")
+	}
+}
+
+func TestVarianteSchreibweiseDesPCStands(t *testing.T) {
+	st := Stand{Netzentgelte: []Netzentgelt{
+		{Netzbereich: "graz", Netzebene: 7, Messart: "leistungsgemessen_bis_10kw", Variante: "neues_verrechnungssystem"},
+		{Netzbereich: "graz", Netzebene: 7, Messart: "nicht_leistungsgemessen", Variante: "uebergang_bis_umstellung"},
+	}}
+	if got := StandardTarifart(st, "graz", 7); got != "nicht_leistungsgemessen|uebergang_bis_umstellung" {
+		t.Fatalf("Standard = %q", got)
+	}
+	for _, o := range Tarifarten(st, "graz", 7) {
+		if strings.Contains(o.Label, "_") {
+			t.Errorf("Rohwert im Label: %q", o.Label)
+		}
+	}
+}
+
+// Offen endende Ermäßigung in Kraft ab 2026, Entwurf ab 2027: Der Entwurf gilt ab 2027
+// (Fehler vorher: der ältere Wert in Kraft verdrängte ihn auch für 2027).
+func TestOffenerAlterWertVerdraengtSpaeterenEntwurfNicht(t *testing.T) {
+	st := Stand{
+		Netzentgelte: []Netzentgelt{{ID: "n27", Netzbereich: "noe", Netzebene: 7, Messart: "nicht_leistungsgemessen",
+			ArbeitspreisCtKwh: f(8.4), GueltigAb: "2027-01-01", Status: "entwurf"}},
+		Reduktionen: []Reduktion{
+			{ID: "r26", Gemeinschaft: "lokal", Netzebenen: []int{6, 7}, ReduktionPct: 57, GueltigAb: "2026-04-01", Status: "in_kraft"},
+			{ID: "r27", Gemeinschaft: "lokal", Netzebenen: []int{6, 7}, ReduktionPct: 49, GueltigAb: "2027-01-01", Status: "entwurf"},
+		},
+	}
+	p := Pakete(st, Auswahl{Netzbereich: "noe", Netzebene: 7, Tarifart: "nicht_leistungsgemessen"}, "lokal")
+	if len(p) != 2 || *p[0].ReduktionPct != 57 || p[1].GueltigAb != "2027-01-01" || *p[1].ReduktionPct != 49 {
+		t.Fatalf("2027 muss den Entwurf (49 %%) zeigen: %+v", p)
+	}
+	// Wird 2027 kundgemacht, fällt der Entwurf weg.
+	st.Reduktionen = append(st.Reduktionen, Reduktion{ID: "r27k", Gemeinschaft: "lokal", Netzebenen: []int{7}, ReduktionPct: 50, GueltigAb: "2027-01-01", Status: "in_kraft"})
+	p = Pakete(st, Auswahl{Netzbereich: "noe", Netzebene: 7, Tarifart: "nicht_leistungsgemessen"}, "lokal")
+	if *p[1].ReduktionPct != 50 {
+		t.Fatalf("kundgemachter Wert muss gelten: %+v", p[1])
 	}
 }

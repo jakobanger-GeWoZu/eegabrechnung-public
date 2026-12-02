@@ -185,13 +185,22 @@ type Paket struct {
 	EintragIDs       []string `json:"eintrag_ids"`
 }
 
+func kundgemachtAb(inKraftAb []string, ab string) bool {
+	for _, t := range inKraftAb {
+		if t >= ab {
+			return true
+		}
+	}
+	return false
+}
+
 func gilt(ab string, bis *string, tag string) bool {
 	return ab <= tag && (bis == nil || *bis >= tag)
 }
 
 // Pakete bildet je Stichtag, an dem sich für die Auswahl etwas ändert, einen Vorschlag
-// mit den dann geltenden Werten. Entwürfe sind nur dabei, wenn es für denselben
-// Schlüssel nichts in Kraft Stehendes ab demselben Tag gibt.
+// mit den dann geltenden Werten. Entwürfe sind nur dabei, solange für denselben
+// Schlüssel nichts ab demselben Tag oder später in Kraft steht.
 func Pakete(st Stand, a Auswahl, gemeinschaft string) []Paket {
 	var ne []Netzentgelt
 	for _, e := range st.Netzentgelte {
@@ -220,7 +229,21 @@ func Pakete(st Stand, a Auswahl, gemeinschaft string) []Paket {
 	for _, r := range re {
 		tage[r.GueltigAb] = true
 	}
-	// Ein Eintrag je Stichtag: in Kraft vor Entwurf, sonst der jüngste Beginn.
+	// Ein Entwurf fällt weg, sobald für denselben Schlüssel etwas ab demselben Tag oder
+	// später in Kraft steht (die Verordnung ist dann kundgemacht). Sonst gilt je Stichtag
+	// der jüngste Beginn, bei gleichem Beginn in Kraft vor Entwurf. Ein älterer, offen
+	// endender Wert in Kraft verdrängt also keinen Entwurf mit späterem Beginn.
+	var neAb, reAb []string
+	for _, e := range ne {
+		if e.Status == "in_kraft" {
+			neAb = append(neAb, e.GueltigAb)
+		}
+	}
+	for _, r := range re {
+		if r.Status == "in_kraft" {
+			reAb = append(reAb, r.GueltigAb)
+		}
+	}
 	besterNE := func(tag string) *Netzentgelt {
 		var b *Netzentgelt
 		for i := range ne {
@@ -228,7 +251,10 @@ func Pakete(st Stand, a Auswahl, gemeinschaft string) []Paket {
 			if !gilt(e.GueltigAb, e.GueltigBis, tag) {
 				continue
 			}
-			if b == nil || (b.Status == "entwurf" && e.Status == "in_kraft") || (b.Status == e.Status && e.GueltigAb > b.GueltigAb) {
+			if e.Status != "in_kraft" && kundgemachtAb(neAb, e.GueltigAb) {
+				continue
+			}
+			if b == nil || e.GueltigAb > b.GueltigAb || (e.GueltigAb == b.GueltigAb && e.Status == "in_kraft") {
 				b = e
 			}
 		}
@@ -241,7 +267,10 @@ func Pakete(st Stand, a Auswahl, gemeinschaft string) []Paket {
 			if !gilt(r.GueltigAb, r.GueltigBis, tag) {
 				continue
 			}
-			if b == nil || (b.Status == "entwurf" && r.Status == "in_kraft") || (b.Status == r.Status && r.GueltigAb > b.GueltigAb) {
+			if r.Status != "in_kraft" && kundgemachtAb(reAb, r.GueltigAb) {
+				continue
+			}
+			if b == nil || r.GueltigAb > b.GueltigAb || (r.GueltigAb == b.GueltigAb && r.Status == "in_kraft") {
 				b = r
 			}
 		}
@@ -357,6 +386,13 @@ func Netzebenen(st Stand, bereich string) []int {
 }
 
 // Tarifarten eines Netzbereichs und einer Netzebene.
+// varianteLabel: Anzeige der Varianten auf Netzebene 7 (beide Schreibweisen der Datenquelle).
+var varianteLabel = map[string]string{
+	"uebergang":                "Übergangsregel",
+	"uebergang_bis_umstellung": "Übergangsregel",
+	"neues_verrechnungssystem": "neues Verrechnungssystem",
+}
+
 func Tarifarten(st Stand, bereich string, ebene int) []Option {
 	seen := map[string]bool{}
 	out := []Option{}
@@ -370,8 +406,8 @@ func Tarifarten(st Stand, bereich string, ebene int) []Option {
 		if l == "" {
 			l = e.Messart
 		}
-		if e.Variante == "uebergang" {
-			l += ", Übergangsregel"
+		if v := varianteLabel[e.Variante]; v != "" {
+			l += ", " + v
 		} else if e.Variante != "" {
 			l += ", " + e.Variante
 		}
@@ -385,7 +421,7 @@ func Tarifarten(st Stand, bereich string, ebene int) []Option {
 // vor Standard), sonst die erste Tarifart.
 func StandardTarifart(st Stand, bereich string, ebene int) string {
 	arten := Tarifarten(st, bereich, ebene)
-	for _, k := range []string{"nicht_leistungsgemessen|uebergang", "nicht_leistungsgemessen", "leistungsgemessen_bis_10kw", "leistungsgemessen"} {
+	for _, k := range []string{"nicht_leistungsgemessen|uebergang", "nicht_leistungsgemessen|uebergang_bis_umstellung", "nicht_leistungsgemessen", "leistungsgemessen_bis_10kw", "leistungsgemessen"} {
 		for _, o := range arten {
 			if o.Wert == k {
 				return k
