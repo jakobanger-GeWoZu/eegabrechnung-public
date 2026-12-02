@@ -150,6 +150,18 @@ type Auswahl struct {
 }
 
 // TarifartSchluessel bildet den Schlüssel einer Tarifart.
+// passtTarifart: genau dieselbe Tarifart, oder dieselbe Messart ohne Variante, wenn eine
+// Variante gewählt ist. So setzt z. B. „nicht leistungsgemessen, Übergangsregel“ (2027)
+// den bisherigen Tarif „nicht leistungsgemessen“ (2026) fort. Am selben Stichtag gewinnt
+// der genaue Treffer (siehe Pakete).
+func passtTarifart(e Netzentgelt, tarifart string) bool {
+	if TarifartSchluessel(e.Messart, e.Variante) == tarifart {
+		return true
+	}
+	m, v, mitVariante := strings.Cut(tarifart, "|")
+	return mitVariante && v != "" && e.Variante == "" && e.Messart == m
+}
+
 func TarifartSchluessel(messart, variante string) string {
 	if variante == "" {
 		return messart
@@ -204,7 +216,7 @@ func gilt(ab string, bis *string, tag string) bool {
 func Pakete(st Stand, a Auswahl, gemeinschaft string) []Paket {
 	var ne []Netzentgelt
 	for _, e := range st.Netzentgelte {
-		if e.Netzbereich == a.Netzbereich && e.Netzebene == a.Netzebene && TarifartSchluessel(e.Messart, e.Variante) == a.Tarifart {
+		if e.Netzbereich == a.Netzbereich && e.Netzebene == a.Netzebene && passtTarifart(e, a.Tarifart) {
 			ne = append(ne, e)
 		}
 	}
@@ -254,7 +266,10 @@ func Pakete(st Stand, a Auswahl, gemeinschaft string) []Paket {
 			if e.Status != "in_kraft" && kundgemachtAb(neAb, e.GueltigAb) {
 				continue
 			}
-			if b == nil || e.GueltigAb > b.GueltigAb || (e.GueltigAb == b.GueltigAb && e.Status == "in_kraft") {
+			genau := TarifartSchluessel(e.Messart, e.Variante) == a.Tarifart
+			bGenau := b != nil && TarifartSchluessel(b.Messart, b.Variante) == a.Tarifart
+			if b == nil || e.GueltigAb > b.GueltigAb ||
+				(e.GueltigAb == b.GueltigAb && (genau && !bGenau || genau == bGenau && e.Status == "in_kraft")) {
 				b = e
 			}
 		}
@@ -413,6 +428,21 @@ func Tarifarten(st Stand, bereich string, ebene int) []Option {
 		}
 		out = append(out, Option{Wert: k, Label: l})
 	}
+	// Eine Messart ohne Variante ist in jeder ihrer Varianten enthalten (passtTarifart)
+	// und wird dann nicht eigens angeboten.
+	mitVariante := map[string]bool{}
+	for _, o := range out {
+		if m, _, ok := strings.Cut(o.Wert, "|"); ok {
+			mitVariante[m] = true
+		}
+	}
+	gefiltert := out[:0]
+	for _, o := range out {
+		if !mitVariante[o.Wert] {
+			gefiltert = append(gefiltert, o)
+		}
+	}
+	out = gefiltert
 	sort.Slice(out, func(i, j int) bool { return out[i].Label < out[j].Label })
 	return out
 }

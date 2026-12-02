@@ -35,11 +35,15 @@ func testStand() Stand {
 
 func TestPaketeJeStichtag(t *testing.T) {
 	st := testStand()
-	// Tarifart mit Übergangsregel 2027: 2026-Eintrag hat andere Tarifart, kommt nicht vor.
+	// Tarifart mit Übergangsregel 2027 setzt den Tarif 2026 ohne Variante fort.
 	p := Pakete(st, Auswahl{Netzbereich: "niederoesterreich", Netzebene: 7, Tarifart: "nicht_leistungsgemessen|uebergang"}, "lokal")
-	if len(p) != 2 {
-		t.Fatalf("want 2 Pakete (2024 Reduktion, 2027), got %d: %+v", len(p), p)
+	if len(p) != 3 {
+		t.Fatalf("want 3 Pakete (2024 Reduktion, 2026, 2027), got %d: %+v", len(p), p)
 	}
+	if *p[1].NetzArbeitCtKwh != 8.1 || *p[1].ReduktionPct != 57 {
+		t.Errorf("Paket 2026 falsch: %+v", p[1])
+	}
+	p = []Paket{p[0], p[2]}
 	if p[0].GueltigAb != "2024-01-01" || p[0].NetzArbeitCtKwh != nil || *p[0].ReduktionPct != 57 || p[0].Status != "in_kraft" {
 		t.Errorf("Paket 2024 falsch: %+v", p[0])
 	}
@@ -53,7 +57,7 @@ func TestPaketeJeStichtag(t *testing.T) {
 
 	// Gleiche Auswahl, regionale Gemeinschaft: anderer Prozentsatz, anderer Fingerprint.
 	r := Pakete(st, Auswahl{Netzbereich: "niederoesterreich", Netzebene: 7, Tarifart: "nicht_leistungsgemessen|uebergang"}, "regional")
-	if len(r) != 1 || *r[0].ReduktionPct != 22 || r[0].Fingerprint == q.Fingerprint {
+	if len(r) != 2 || *r[1].ReduktionPct != 22 || r[1].Fingerprint == q.Fingerprint {
 		t.Errorf("regional falsch: %+v", r)
 	}
 	// Ohne Gemeinschaft (BEG): nur Netzentgelt.
@@ -66,16 +70,16 @@ func TestPaketeJeStichtag(t *testing.T) {
 func TestInKraftVerdraengtEntwurf(t *testing.T) {
 	st := testStand()
 	a := Auswahl{Netzbereich: "niederoesterreich", Netzebene: 7, Tarifart: "nicht_leistungsgemessen|uebergang"}
-	vorher := Pakete(st, a, "lokal")[1].Fingerprint
+	vorher := Pakete(st, a, "lokal")[2].Fingerprint
 	k := st.Netzentgelte[1]
 	k.ID, k.Status, k.ArbeitspreisCtKwh = "noe-ne7-2027", "in_kraft", f(7.6)
 	k.Quelle.BGBl = "BGBl. II Nr. 1/2027"
 	st.Netzentgelte = append(st.Netzentgelte, k)
 	p := Pakete(st, a, "lokal")
-	if len(p) != 2 || *p[1].NetzArbeitCtKwh != 7.6 || p[1].Fingerprint == vorher {
+	if len(p) != 3 || *p[2].NetzArbeitCtKwh != 7.6 || p[2].Fingerprint == vorher {
 		t.Fatalf("kundgemachter Wert muss den Entwurf ersetzen und neu gemeldet werden: %+v", p)
 	}
-	if p[1].Status != "entwurf" { // Reduktion ist noch Entwurf
+	if p[2].Status != "entwurf" { // Reduktion ist noch Entwurf
 		t.Errorf("Status muss Entwurf bleiben, solange ein Teil Entwurf ist: %s", p[1].Status)
 	}
 }
@@ -166,5 +170,32 @@ func TestOffenerAlterWertVerdraengtSpaeterenEntwurfNicht(t *testing.T) {
 	p = Pakete(st, Auswahl{Netzbereich: "noe", Netzebene: 7, Tarifart: "nicht_leistungsgemessen"}, "lokal")
 	if *p[1].ReduktionPct != 50 {
 		t.Fatalf("kundgemachter Wert muss gelten: %+v", p[1])
+	}
+}
+
+// 2026 ohne Variante, 2027 mit Übergangsregel: eine Auswahl zeigt beide Jahre.
+func TestVarianteSetztBisherigenTarifFort(t *testing.T) {
+	bis := "2026-03-31"
+	st := Stand{Netzentgelte: []Netzentgelt{
+		{ID: "a26", Netzbereich: "stmk", Netzebene: 7, Messart: "nicht_leistungsgemessen", ArbeitspreisCtKwh: f(9.0), GueltigAb: "2026-01-01", Status: "in_kraft"},
+		{ID: "d26", Netzbereich: "stmk", Netzebene: 7, Messart: "nicht_leistungsgemessen", Variante: "doppeltarif", ArbeitspreisCtKwh: f(9.5), GueltigAb: "2026-01-01", GueltigBis: &bis, Status: "in_kraft"},
+		{ID: "u27", Netzbereich: "stmk", Netzebene: 7, Messart: "nicht_leistungsgemessen", Variante: "uebergang_bis_umstellung", ArbeitspreisCtKwh: f(8.0), GueltigAb: "2027-01-01", Status: "entwurf"},
+	}}
+	arten := Tarifarten(st, "stmk", 7)
+	for _, o := range arten {
+		if o.Wert == "nicht_leistungsgemessen" {
+			t.Errorf("Messart ohne Variante darf neben ihren Varianten nicht eigens erscheinen: %+v", arten)
+		}
+	}
+	p := Pakete(st, Auswahl{Netzbereich: "stmk", Netzebene: 7, Tarifart: StandardTarifart(st, "stmk", 7)}, "")
+	if len(p) != 2 || *p[0].NetzArbeitCtKwh != 9.0 || *p[1].NetzArbeitCtKwh != 8.0 {
+		t.Fatalf("erwartet 2026 = 9,0 (ohne Doppeltarif) und 2027 = 8,0: %+v", p)
+	}
+	// Genauer Treffer gewinnt am selben Stichtag.
+	st.Netzentgelte = append(st.Netzentgelte, Netzentgelt{ID: "u26", Netzbereich: "stmk", Netzebene: 7, Messart: "nicht_leistungsgemessen",
+		Variante: "uebergang_bis_umstellung", ArbeitspreisCtKwh: f(9.9), GueltigAb: "2026-01-01", Status: "in_kraft"})
+	p = Pakete(st, Auswahl{Netzbereich: "stmk", Netzebene: 7, Tarifart: "nicht_leistungsgemessen|uebergang_bis_umstellung"}, "")
+	if *p[0].NetzArbeitCtKwh != 9.9 {
+		t.Fatalf("genauer Treffer muss gewinnen: %+v", p[0])
 	}
 }
