@@ -396,19 +396,6 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
         </div>
       )}
 
-      {edaShareType.selectable.length > 0 && edaShareType.share_type === "" && activeTab !== "eda" && (
-        <div className="mb-6 max-w-2xl p-4 bg-amber-50 border border-amber-200 rounded-lg text-amber-800">
-          <p className="font-medium">Bitte prüfen: lokale oder regionale EEG?</p>
-          <p className="text-sm mt-1">
-            Für diese EEG ist noch nicht festgelegt, ob sie lokal (RC_L) oder regional (RC_R) ist. Bis dahin wird sie
-            dem Netzbetreiber als regional gemeldet.{" "}
-            <Link href={tabHref("eda")} className="underline font-medium">
-              Jetzt im Tab EDA festlegen
-            </Link>
-          </p>
-        </div>
-      )}
-
       {/* Tab bar */}
       <div className="flex gap-1 mb-6 border-b border-slate-200">
         {TABS.filter((tab) => tab.key !== "nowcast" || nowcast).map((tab) => (
