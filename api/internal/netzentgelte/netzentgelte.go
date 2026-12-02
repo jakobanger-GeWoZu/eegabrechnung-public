@@ -406,6 +406,7 @@ var varianteLabel = map[string]string{
 	"uebergang":                "Übergangsregel",
 	"uebergang_bis_umstellung": "Übergangsregel",
 	"neues_verrechnungssystem": "neues Verrechnungssystem",
+	"doppeltarif":              "Doppeltarif",
 }
 
 func Tarifarten(st Stand, bereich string, ebene int) []Option {
