@@ -16,10 +16,10 @@ interface Props {
 }
 
 const SHARE_TYPE_LABELS: Record<string, string> = {
-  GC: "GC — Gemeinschaftliche Erzeugungsanlage (GEA)",
-  RC_R: "RC_R — EEG regional",
-  RC_L: "RC_L — EEG lokal",
-  CC: "CC — Bürgerenergiegemeinschaft (BEG)",
+  GC: "GC — Vollzuteilung",
+  RC_R: "RC_R — Residualeinspeiser",
+  RC_L: "RC_L — Lastabhängig",
+  CC: "CC — Konstant",
 };
 
 export default function ParticipationsClient({ eegId, initialParticipations, mpToMember, allMeterPoints }: Props) {
