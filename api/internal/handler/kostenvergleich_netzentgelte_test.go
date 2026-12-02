@@ -158,11 +158,13 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 	}
 
 	a = lese(asAdmin("PUT", "/netzentgelte/auswahl", `{"netzbereich":"niederoesterreich","netzebene":7,"tarifart":""}`))
-	if a.Wirksam.Tarifart != "nicht_leistungsgemessen" || len(a.Pakete) != 3 || a.OffenAnzahl != 2 {
+	if a.Wirksam.Tarifart != "nicht_leistungsgemessen" || len(a.Pakete) != 3 || a.OffenAnzahl != 3 {
 		t.Fatalf("nach Auswahl: offen=%d %+v", a.OffenAnzahl, a.Pakete)
 	}
-	if p := paket(a, "2024-01-01"); p.Zustand != "abgedeckt" {
-		t.Errorf("2024 muss abgedeckt sein (EEG hat Werte ab 2026): %s", p.Zustand)
+	// Werte ab 2026 decken den Zeitraum 2024–2025 nicht ab: 2024 bleibt angeboten
+	// (Kostenvergleich für vergangene Jahre).
+	if p := paket(a, "2024-01-01"); p.Zustand != "offen" {
+		t.Errorf("2024 muss offen sein (EEG hat erst Werte ab 2026): %s", p.Zustand)
 	}
 	p26, p27 := paket(a, "2026-01-01"), paket(a, "2027-01-01")
 	if p26.Zustand != "offen" || p26.Bisher == nil || p26.Bisher.NetzArbeitCtKwh != 9 || p26.Bisher.ReduktionPct != 28 {
@@ -189,7 +191,8 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 
 	// Später: 2027 ausgeblendet.
 	a = lese(asAdmin("POST", "/netzentgelte/"+p27.Fingerprint+"/spaeter", ""))
-	if p := paket(a, "2027-01-01"); p.Zustand != "spaeter" || a.OffenAnzahl != 0 {
+	// (2024 bleibt in allen folgenden Schritten offen, daher je eine Meldung mehr.)
+	if p := paket(a, "2027-01-01"); p.Zustand != "spaeter" || a.OffenAnzahl != 1 {
 		t.Errorf("2027 nach Später: %s, offen %d", p.Zustand, a.OffenAnzahl)
 	}
 	// Eigene Werte aus der Vorlage: Formular speichert mit Fingerprint.
@@ -214,11 +217,11 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 	}
 	a = lese(asAdmin("GET", "/netzentgelte", ""))
 	p27b := paket(a, "2027-01-01")
-	if p27b.Fingerprint == p27.Fingerprint || p27b.Zustand != "offen" || p27b.Status != "in_kraft" || a.OffenAnzahl != 1 {
+	if p27b.Fingerprint == p27.Fingerprint || p27b.Zustand != "offen" || p27b.Status != "in_kraft" || a.OffenAnzahl != 2 {
 		t.Fatalf("2027 kundgemacht: %+v offen %d", p27b, a.OffenAnzahl)
 	}
 	a = lese(asAdmin("POST", "/netzentgelte/"+p27b.Fingerprint+"/uebernehmen", ""))
-	if a.OffenAnzahl != 0 {
+	if a.OffenAnzahl != 1 {
 		t.Errorf("offen nach Übernehmen: %d", a.OffenAnzahl)
 	}
 	tarife, _ = kvRepo.ListTarife(ctx, eegA)

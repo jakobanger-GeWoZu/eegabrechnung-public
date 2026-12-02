@@ -226,7 +226,12 @@ func (h *KostenvergleichHandler) netzAntwort(ctx context.Context, eeg *domain.EE
 	}
 	heute := time.Now().In(viennaLoc).Format("2006-01-02")
 
-	for _, p := range netzentgelte.Pakete(d, out.Wirksam, out.Gemeinschaft) {
+	pakete := netzentgelte.Pakete(d, out.Wirksam, out.Gemeinschaft)
+	for i, p := range pakete {
+		naechster := "9999-12-31" // Beginn des nächsten Stichtags = Ende dieses Pakets
+		if i+1 < len(pakete) {
+			naechster = pakete[i+1].GueltigAb
+		}
 		kp := kvNetzPaket{Paket: p, Zustand: "offen"}
 		basis := netzZeileFuer(tarife, p.GueltigAb)
 		if basis != nil {
@@ -252,10 +257,13 @@ func (h *KostenvergleichHandler) netzAntwort(ctx context.Context, eeg *domain.EE
 			}
 		}
 		if kp.Zustand == "offen" {
-			// Schon erledigt: die EEG hat Werte ab einem späteren Tag, oder die Zeile ab dem
-			// Stichtag enthält genau diese Werte.
+			// Schon erledigt: die EEG hat für den Zeitraum dieses Pakets (bis zum nächsten
+			// Stichtag) eigene Werte ab einem späteren Tag, oder die Zeile ab dem Stichtag
+			// enthält genau diese Werte. Eine Zeile erst ab einem späteren Stichtag deckt
+			// einen früheren Zeitraum nicht ab: Wer 2027 zuerst übernimmt, bekommt 2026
+			// trotzdem angeboten (Kostenvergleich für vergangene Jahre).
 			for _, z := range tarife {
-				if z.Netzbetreiber == "" && z.GueltigAb > p.GueltigAb {
+				if z.Netzbetreiber == "" && z.GueltigAb > p.GueltigAb && z.GueltigAb < naechster {
 					kp.Zustand = "abgedeckt"
 					break
 				}
