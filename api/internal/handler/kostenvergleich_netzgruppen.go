@@ -42,6 +42,41 @@ type kvMitgliedNetz struct {
 	NB       []string // Netzbetreiber-Kennungen der Zählpunkte
 	Bereiche []string // Netzbereiche der Zählpunkte
 	Genau    *kvScope // Zeilen genau für Netzebene/Tarifart (nil = Vorgabe)
+	// MinPasst: Netzwerte nur aus Zeilen mit mindestens diesem Vorrang (siehe kvPasst), z. B.
+	// 4 = nur Zeilen des eigenen Netzbereichs, wenn das Mitglied nicht im Hauptnetzbereich
+	// liegt; 6 = nur Zeilen der eigenen Netzebene. Kein Rückgriff auf fremde Netzwerte.
+	MinPasst int
+	// Fehlt: was zu übernehmen ist, wenn es keine solche Zeile gibt.
+	Fehlt string
+}
+
+// kvPasst: Vorrang einer Zeile für ein Mitglied (0 = passt nicht): 8 Netzbetreiber,
+// 7 genau Netzebene+Tarifart, 6 Netzebene (von Hand), 4 Netzbereich, 2 allgemein.
+func kvPasst(t repository.KVTarifZeile, m kvMitgliedNetz) int {
+	switch {
+	case t.Netzbetreiber != "":
+		if slices.Contains(m.NB, t.Netzbetreiber) {
+			return 8
+		}
+		return 0
+	case scopeVon(t).genau():
+		g := m.Genau
+		switch {
+		case g == nil || t.Netzbereich != g.Bereich || t.Netzebene != g.Ebene:
+			return 0
+		case t.Tarifart == g.Tarifart:
+			return 7
+		case t.Tarifart == "": // von Hand für die ganze Netzebene
+			return 6
+		}
+		return 0
+	case t.Netzbereich != "":
+		if slices.Contains(m.Bereiche, t.Netzbereich) {
+			return 4
+		}
+		return 0
+	}
+	return 2
 }
 
 // tarifFuerMonat: die neueste Zeile mit gueltig_ab ≤ Monatsbeginn. Vorrang: Zeile für
@@ -49,32 +84,7 @@ type kvMitgliedNetz struct {
 // für die ganze Netzebene), dann für
 // einen seiner Netzbereiche, dann die allgemeine Zeile.
 func tarifFuerMonat(tarife []repository.KVTarifZeile, m kvMitgliedNetz, monatsbeginn string) *repository.KVTarifZeile {
-	passt := func(t *repository.KVTarifZeile) int {
-		switch {
-		case t.Netzbetreiber != "":
-			if slices.Contains(m.NB, t.Netzbetreiber) {
-				return 8
-			}
-			return 0
-		case scopeVon(*t).genau():
-			g := m.Genau
-			switch {
-			case g == nil || t.Netzbereich != g.Bereich || t.Netzebene != g.Ebene:
-				return 0
-			case t.Tarifart == g.Tarifart:
-				return 7
-			case t.Tarifart == "": // von Hand für die ganze Netzebene
-				return 6
-			}
-			return 0
-		case t.Netzbereich != "":
-			if slices.Contains(m.Bereiche, t.Netzbereich) {
-				return 4
-			}
-			return 0
-		}
-		return 2
-	}
+	passt := func(t *repository.KVTarifZeile) int { return kvPasst(*t, m) }
 	var best *repository.KVTarifZeile
 	for i := range tarife {
 		t := &tarife[i]
@@ -91,42 +101,60 @@ func tarifFuerMonat(tarife []repository.KVTarifZeile, m kvMitgliedNetz, monatsbe
 
 // netzZeileFuer: die Zeile ohne Netzbetreiber, die am Tag für den Geltungsbereich gilt
 // (genau dieser, sonst Vorgabe des Netzbereichs, sonst allgemein).
-// netzAutoritativ: Die Netzwerte und Abgaben der Zeile gelten. Nicht so bei Werten aus
-// dem E-Control-Tarifkalkulator (nur heute, nur Netzebene 7, aus Jahressummen
-// zurückgerechnet): Die dienen nur als Notbehelf, solange keine Zeile aus der
-// Datenquelle oder von Hand existiert. Alte E-Control-Zeilen haben netz_quelle ”.
+// netzAutoritativ: Die Zeile hat Netzwerte, mit denen gerechnet wird (aus der Datenquelle
+// „netzentgelte-at“ oder von Hand). Netzwerte aus dem E-Control-Tarifkalkulator (nur
+// heute, nur Netzebene 7, aus Jahressummen zurückgerechnet) sind nur Kontrollwerte; alte
+// E-Control-Zeilen haben netz_quelle ”. Zeilen ganz ohne Netzwerte (nur Lieferant) zählen
+// ebenfalls nicht.
 func netzAutoritativ(z repository.KVTarifZeile) bool {
-	if z.NetzQuelle == kvNetzQuelleEControl {
+	if z.NetzQuelle == kvNetzQuelleEControl || (z.Quelle == "econtrol" && z.NetzQuelle == "") {
 		return false
 	}
-	return !(z.Quelle == "econtrol" && z.NetzQuelle == "")
+	return z.Tarif.NetzArbeitCtKwh > 0 || z.Tarif.NetzVerlustCtKwh > 0 || z.Tarif.NetzFixEurJahr > 0
+}
+
+// hatLieferant: Die Zeile hat einen Lieferanten- oder Einspeisepreis.
+func hatLieferant(z repository.KVTarifZeile) bool {
+	return z.Tarif.LieferantCtKwh > 0 || z.Tarif.EinspeiseCtKwh > 0
 }
 
 const kvNetzQuelleEControl = "econtrol"
 
-// tarifMitNetz: wie tarifFuerMonat, aber Netzwerte, EEG-Ermäßigung und Abgaben stammen
-// aus der passendsten Zeile mit gültigen Netzwerten (Datenquelle oder von Hand), Lieferant,
-// Einspeisung und Markt aus der passendsten Zeile überhaupt. ecNetz = es gibt keine solche
-// Zeile und gerechnet wird mit den Netzwerten aus dem Tarifkalkulator.
-func tarifMitNetz(tarife []repository.KVTarifZeile, m kvMitgliedNetz, tag string) (z *repository.KVTarifZeile, ecNetz bool) {
-	r := tarifFuerMonat(tarife, m, tag)
-	if r == nil || netzAutoritativ(*r) {
-		return r, false
+func nurZeilen(tarife []repository.KVTarifZeile, f func(repository.KVTarifZeile) bool) []repository.KVTarifZeile {
+	return slices.DeleteFunc(slices.Clone(tarife), func(t repository.KVTarifZeile) bool { return !f(t) })
+}
+
+// tarifMitNetz setzt die Werte eines Monats aus zwei Zeilen zusammen: Netzwerte,
+// EEG-Ermäßigung und Abgaben aus der passendsten Zeile mit Netzwerten (netz), Lieferant,
+// Einspeisung und Markt aus der passendsten Zeile mit Lieferantenwerten (lief). Es gibt
+// keinen Rückgriff auf E-Control-Netzwerte: Fehlt netz, ist netzFehlt gesetzt und der
+// Monat darf nicht gerechnet werden. z ist nil, wenn es weder noch gibt.
+func tarifMitNetz(tarife []repository.KVTarifZeile, m kvMitgliedNetz, tag string) (z *repository.KVTarifZeile, netzFehlt bool, lief *repository.KVTarifZeile) {
+	netz := tarifFuerMonat(nurZeilen(tarife, func(t repository.KVTarifZeile) bool {
+		return netzAutoritativ(t) && kvPasst(t, m) >= m.MinPasst
+	}), m, tag)
+	lief = tarifFuerMonat(nurZeilen(tarife, hatLieferant), m, tag)
+	switch {
+	case netz == nil && lief == nil:
+		return nil, true, nil
+	case netz == nil:
+		c := *lief
+		return &c, true, lief
 	}
-	n := tarifFuerMonat(slices.DeleteFunc(slices.Clone(tarife), func(t repository.KVTarifZeile) bool { return !netzAutoritativ(t) }), m, tag)
-	if n == nil {
-		return r, true
-	}
-	c := *r
-	c.Tarif.NetzArbeitCtKwh, c.Tarif.NetzVerlustCtKwh, c.Tarif.NetzFixEurJahr = n.Tarif.NetzArbeitCtKwh, n.Tarif.NetzVerlustCtKwh, n.Tarif.NetzFixEurJahr
-	c.Tarif.ElAbgabeCtKwh, c.Tarif.FoerderbeitragCtKwh, c.Tarif.FoerderpauschaleEur = n.Tarif.ElAbgabeCtKwh, n.Tarif.FoerderbeitragCtKwh, n.Tarif.FoerderpauschaleEur
-	c.NetzReduktionPct, c.NetzQuelle = n.NetzReduktionPct, n.NetzQuelle
+	c := *netz
 	if c.NetzQuelle == "" {
-		c.NetzQuelle = n.Quelle
+		c.NetzQuelle = c.Quelle
 	}
-	// Geltungsbereich der Netzwerte (für Hinweise und die Zuordnung je Netzbereich).
-	c.Netzbetreiber, c.Netzbereich, c.Netzebene, c.Tarifart = n.Netzbetreiber, n.Netzbereich, n.Netzebene, n.Tarifart
-	return &c, false
+	if lief != nil {
+		c.Tarif.LieferantCtKwh, c.Tarif.LieferantGrundEur, c.Tarif.EinspeiseCtKwh = lief.Tarif.LieferantCtKwh, lief.Tarif.LieferantGrundEur, lief.Tarif.EinspeiseCtKwh
+		c.Tarif.MarktMinCtKwh, c.Tarif.MarktMinGrundEur = lief.Tarif.MarktMinCtKwh, lief.Tarif.MarktMinGrundEur
+		c.Tarif.MarktAvgCtKwh, c.Tarif.MarktAvgGrundEur = lief.Tarif.MarktAvgCtKwh, lief.Tarif.MarktAvgGrundEur
+		c.Tarif.MarktEinspMaxCtKwh, c.Tarif.MarktEinspAvgCtKwh = lief.Tarif.MarktEinspMaxCtKwh, lief.Tarif.MarktEinspAvgCtKwh
+		c.LieferantName, c.ProduktName = lief.LieferantName, lief.ProduktName
+	} else {
+		c.Tarif.LieferantCtKwh, c.Tarif.LieferantGrundEur, c.Tarif.EinspeiseCtKwh = 0, 0, 0
+	}
+	return &c, false, lief
 }
 
 func netzZeileFuer(tarife []repository.KVTarifZeile, s kvScope, tag string) *repository.KVTarifZeile {
@@ -137,8 +165,19 @@ func netzZeileFuer(tarife []repository.KVTarifZeile, s kvScope, tag string) *rep
 	if s.genau() {
 		m.Genau = &s
 	}
-	z, _ := tarifMitNetz(tarife, m, tag)
-	return z
+	return tarifFuerMonat(nurZeilen(tarife, netzAutoritativ), m, tag)
+}
+
+// lieferZeileFuer: passendste Zeile mit Lieferanten- oder Einspeisepreis (Vorlage beim Übernehmen).
+func lieferZeileFuer(tarife []repository.KVTarifZeile, s kvScope, tag string) *repository.KVTarifZeile {
+	m := kvMitgliedNetz{}
+	if s.Bereich != "" {
+		m.Bereiche = []string{s.Bereich}
+	}
+	if s.genau() {
+		m.Genau = &s
+	}
+	return tarifFuerMonat(nurZeilen(tarife, hatLieferant), m, tag)
 }
 
 // kvNetzKontext: Datenquelle, Zuordnungen und Zählpunkte einer EEG.
@@ -321,6 +360,11 @@ func (k *kvNetzKontext) mitglied(memberID uuid.UUID, nb []string, tarife []repos
 		}
 	}
 	if len(gruppen) == 0 {
+		if len(unbekannt) > 0 {
+			// Nur Zählpunkte ohne bekannten Netzbereich: nur Zeilen genau für ihren Netzbetreiber.
+			m.MinPasst = 8
+			m.Fehlt = "den Netzbetreiber " + strings.Join(unbekannt, ", ") + " einem Netzbereich zuordnen und dessen Netzentgelte übernehmen"
+		}
 		return m, unbekannt, nil
 	}
 	g := gruppen[0]
@@ -328,21 +372,15 @@ func (k *kvNetzKontext) mitglied(memberID uuid.UUID, nb []string, tarife []repos
 		hinweise = append(hinweise, "Zählpunkte mit verschiedener Netzebene oder Tarifart: gerechnet mit Netzebene "+
 			itoa(g.a.Netzebene)+" (erster Bezugs-Zählpunkt).")
 	}
-	if g.b != k.hauptBereich && !slices.ContainsFunc(tarife, func(t repository.KVTarifZeile) bool {
-		return netzAutoritativ(t) && (t.Netzbereich == g.b || (t.Netzbetreiber != "" && slices.Contains(nb, t.Netzbetreiber)))
-	}) {
-		hinweise = append(hinweise, "Für den Netzbereich "+netzentgelte.BereichLabel(g.b)+
-			" sind noch keine Netzentgelte übernommen: gerechnet mit den allgemeinen Werten ("+
-			netzentgelte.BereichLabel(k.hauptBereich)+"). Übernehmen unter Einstellungen › Kostenvergleich.")
+	if g.b != k.hauptBereich {
+		m.MinPasst = 4
+		m.Fehlt = "Netzentgelte für den Netzbereich " + netzentgelte.BereichLabel(g.b) + " übernehmen"
 	}
 	if g.x {
 		s := k.zeilen(g.b, g.a, true)
 		m.Genau = &s
-		if !slices.ContainsFunc(tarife, func(t repository.KVTarifZeile) bool {
-			return t.Netzbetreiber == "" && t.Netzbereich == s.Bereich && t.Netzebene == s.Ebene && (t.Tarifart == s.Tarifart || t.Tarifart == "")
-		}) {
-			hinweise = append(hinweise, "Für Netzebene "+itoa(g.a.Netzebene)+" gibt es noch keine eigenen Referenzwerte: gerechnet mit den allgemeinen Werten. Übernehmen unter Einstellungen › Kostenvergleich.")
-		}
+		m.MinPasst = 6
+		m.Fehlt = "Netzentgelte für Netzebene " + itoa(g.a.Netzebene) + " (Netzbereich " + netzentgelte.BereichLabel(g.b) + ") übernehmen"
 	}
 	return m, unbekannt, hinweise
 }

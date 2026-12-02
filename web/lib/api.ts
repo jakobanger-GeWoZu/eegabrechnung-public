@@ -763,7 +763,7 @@ export async function getNetzentgelteOffen(token: string, eegId: string): Promis
   const offen = (d.bereiche || []).flatMap((b) => b.pakete || []).filter((p) => p.zustand === "offen")
     .sort((a, b) => a.gueltig_ab.localeCompare(b.gueltig_ab));
   return {
-    offen: d.offen_anzahl, gueltig_ab: offen[0]?.gueltig_ab, entwurf: offen.length > 0 && offen.every((p) => p.status === "entwurf"),
+    offen: d.offen_anzahl, gueltig_ab: offen[0]?.gueltig_ab, entwurf: false,
     unbekannt: (d.unbekannte_netzbetreiber || []).length,
   };
 }

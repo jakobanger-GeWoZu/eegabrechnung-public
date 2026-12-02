@@ -15,7 +15,7 @@ export interface NetzPaket {
   leistungspreis_ct_kw: number | null; leistungspreis_zeitraum?: string; netz_reduktion_pct: number | null;
   elektrizitaetsabgabe_ct_kwh: number | null; foerderbeitrag_ct_kwh: number | null; foerderpauschale_eur_jahr: number | null;
   quellen: Quelle[]; anmerkungen: string[];
-  zustand: "offen" | "spaeter" | "uebernommen" | "eigene" | "abgedeckt";
+  zustand: "offen" | "spaeter" | "uebernommen" | "eigene" | "abgedeckt" | "entwurf";
   entscheidung?: { entscheidung: string; spaeter_bis?: string; von: string; am: string };
   bisher: {
     gueltig_ab?: string; netzbereich: string; netz_arbeit_ct_kwh: number; netz_verlust_ct_kwh: number; netz_fix_eur_jahr: number; netz_reduktion_pct: number;
@@ -32,6 +32,7 @@ interface Bereich {
   auswahl: Auswahl; wirksam: Auswahl; netzebenen: number[]; tarifarten: Option[];
   netzbetreiber: { kennung: string; name: string; zaehlpunkte: number; eigene_zuordnung: boolean }[];
   zaehlpunkte: number; pakete: NetzPaket[]; offen_anzahl: number;
+  kontrolle?: string[];
 }
 interface Antwort {
   quelle: {
@@ -59,7 +60,7 @@ const datum = (s?: string) => (s ? new Date(s.length === 10 ? s + "T12:00:00" : 
 const zeit = (s?: string) => (s ? new Date(s).toLocaleString("de-AT", { dateStyle: "short", timeStyle: "short" }) : "–");
 const pct = (v: number | null | undefined) => (v == null ? "–" : `${String(v).replace(".", ",")} %`);
 const ZUSTAND: Record<NetzPaket["zustand"], string> = {
-  offen: "offen", spaeter: "später", uebernommen: "übernommen", eigene: "eigene Werte", abgedeckt: "bereits erfasst",
+  offen: "offen", spaeter: "später", uebernommen: "übernommen", eigene: "eigene Werte", abgedeckt: "bereits erfasst", entwurf: "Entwurf",
 };
 const GEMEINSCHAFT: Record<string, string> = { lokal: "EEG lokal", regional: "EEG regional" };
 
@@ -128,7 +129,7 @@ export default function NetzentgelteHinweis({ eegId, isAdmin, neuLaden, onGeaend
               <li key={v.url}><a href={v.url} target="_blank" rel="noreferrer" className="underline">{v.bgbl}: {v.titel}</a> ({datum(v.datum)})</li>
             ))}
           </ul>
-          Bis dahin rechnet der Kostenvergleich mit den bisherigen Werten.
+          Bis dahin gelten die bisher übernommenen Werte.
         </div>
       )}
 
@@ -137,7 +138,7 @@ export default function NetzentgelteHinweis({ eegId, isAdmin, neuLaden, onGeaend
           <p className="text-sm font-semibold text-slate-900">Netzbetreiber ohne Netzbereich</p>
           <p className="text-xs text-slate-600">
             Diese Netzbetreiber kennt die Datenquelle noch nicht. Bitte einmal den Netzbereich wählen, das gilt dann für alle EEGs der Organisation.
-            Bis dahin rechnen ihre Zählpunkte mit den allgemeinen Referenzwerten.
+            Bis dahin rechnet der Kostenvergleich für Mitglieder mit diesen Zählpunkten nicht.
           </p>
           <div className="mt-2 space-y-2">
             {d.unbekannte_netzbetreiber.map((u) => (
@@ -215,7 +216,8 @@ function BereichAbschnitt({ b, d, mehrere, isAdmin, busy, onAuswahl, onHaupt, on
   useEffect(() => { setHauptNeu(b.netzbereich); setEbene(b.auswahl.netzebene || 7); setArt(b.auswahl.tarifart); }, [b]);
 
   const offen = b.pakete.filter((p) => p.zustand === "offen");
-  const uebrige = b.pakete.filter((p) => p.zustand !== "offen").slice().reverse();
+  const entwuerfe = b.pakete.filter((p) => p.zustand === "entwurf");
+  const uebrige = b.pakete.filter((p) => p.zustand !== "offen" && p.zustand !== "entwurf").slice().reverse();
   const geaendert = ebene !== b.auswahl.netzebene || art !== b.auswahl.tarifart;
   const ebeneGleich = ebene === b.auswahl.netzebene;
 
@@ -241,6 +243,21 @@ function BereichAbschnitt({ b, d, mehrere, isAdmin, busy, onAuswahl, onHaupt, on
 
       {offen.map((p) => <PaketKarte key={p.fingerprint} p={p} isAdmin={isAdmin} busy={busy}
         onUebernehmen={() => onUebernehmen(p)} onSpaeter={() => onSpaeter(p)} onEigene={() => onEigene(p)} gemeinschaft={d.gemeinschaft} />)}
+
+      {entwuerfe.map((p) => (
+        <p key={p.fingerprint} className="mt-3 rounded bg-slate-50 px-3 py-2 text-sm text-slate-700">
+          Entwurf der Verordnung für Werte ab {datum(p.gueltig_ab)} liegt vor
+          {p.quellen[0] && <> (<a href={p.quellen[0].url} target="_blank" rel="noreferrer" className="underline">{p.quellen[0].bgbl || p.quellen[0].titel}</a>)</>}.
+          {" "}Die Werte erscheinen hier zum Übernehmen, sobald die Verordnung kundgemacht ist.
+        </p>
+      ))}
+
+      {(b.kontrolle?.length ?? 0) > 0 && (
+        <div className="mt-3 rounded bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          Kontrolle mit dem letzten Abruf aus dem E-Control-Tarifkalkulator (Netzebene 7):
+          <ul className="mt-1 list-disc pl-5">{b.kontrolle!.map((k) => <li key={k}>{k}</li>)}</ul>
+        </div>
+      )}
 
       {!b.abweichend && <div className="mt-3 grid gap-3 sm:grid-cols-3">
         {b.haupt && (
@@ -322,17 +339,15 @@ function PaketKarte({ p, isAdmin, busy, onUebernehmen, onSpaeter, onEigene, geme
   add("Elektrizitätsabgabe", b?.elektrizitaetsabgabe_ct_kwh, p.elektrizitaetsabgabe_ct_kwh, ct);
   add("Erneuerbaren-Förderbeitrag", b?.foerderbeitrag_ct_kwh, p.foerderbeitrag_ct_kwh, ct);
   add("Förderpauschale und Förderbeitrag je Zählpunkt", b?.foerderpauschale_eur_jahr, p.foerderpauschale_eur_jahr, jahr);
-  const entwurf = p.status === "entwurf";
   return (
-    <div className={`mt-3 rounded-lg border px-4 py-3 ${entwurf ? "border-slate-200 bg-slate-50" : "border-amber-300 bg-amber-50"}`}>
+    <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3">
       <p className="text-sm font-semibold text-slate-900">
-        {entwurf ? "Entwurf: " : ""}Neue Werte ab {datum(p.gueltig_ab)}
+        Neue Werte ab {datum(p.gueltig_ab)}
       </p>
       <p className="text-xs text-slate-600">
         Quelle: {p.quellen.map((q, i) => (
           <span key={i}>{i > 0 && "; "}<a href={q.url} target="_blank" rel="noreferrer" className="underline">{q.bgbl || q.titel}</a>, {q.fundstelle}</span>
         ))}
-        {entwurf && " – noch nicht kundgemacht, nur zur Vorschau."}
       </p>
       <table className="mt-2 w-full text-sm">
         <thead><tr className="text-left text-xs text-slate-500"><th className="py-1">Wert (netto)</th><th className="text-right">bisher{b?.gueltig_ab ? ` (ab ${datum(b.gueltig_ab)})` : ""}</th><th className="text-right">neu</th></tr></thead>
@@ -350,7 +365,7 @@ function PaketKarte({ p, isAdmin, busy, onUebernehmen, onSpaeter, onEigene, geme
       )}
       {isAdmin ? (
         <div className="mt-3 flex flex-wrap gap-2">
-          {!entwurf && <button disabled={busy} onClick={onUebernehmen} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700 disabled:opacity-50">Übernehmen</button>}
+          <button disabled={busy} onClick={onUebernehmen} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700 disabled:opacity-50">Übernehmen</button>
           <button disabled={busy} onClick={onEigene} className="rounded border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50 disabled:opacity-50">Eigene Werte eintragen</button>
           <button disabled={busy} onClick={onSpaeter} className="rounded border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50 disabled:opacity-50">Später</button>
         </div>
@@ -358,9 +373,7 @@ function PaketKarte({ p, isAdmin, busy, onUebernehmen, onSpaeter, onEigene, geme
         <p className="mt-2 text-xs text-slate-500">Übernehmen können Administratoren.</p>
       )}
       <p className="mt-2 text-xs text-slate-500">
-        {entwurf
-          ? "Bis zur Kundmachung rechnet der Kostenvergleich mit den bisherigen Werten. „Später“ blendet die Meldung 7 Tage aus."
-          : "„Übernehmen“ legt ab diesem Tag eine Zeile in den Referenzwerten an (Lieferant und Einspeisung wie bisher). Bis dahin rechnet der Kostenvergleich mit den bisherigen Werten. „Später“ blendet die Meldung 7 Tage aus, höchstens bis zum Stichtag."}
+        „Übernehmen“ legt ab diesem Tag eine Zeile mit Netzentgelten und Abgaben an; Lieferant und Einspeisung bleiben in ihren eigenen Zeilen. Ohne übernommene Werte rechnet der Kostenvergleich ab diesem Tag nicht. „Später“ blendet die Meldung 7 Tage aus, höchstens bis zum Stichtag.
       </p>
     </div>
   );

@@ -194,19 +194,20 @@ export default async function EEGOverviewPage({ params }: Props) {
     );
   }
 
-  if (netzOffen && netzOffen.offen > 0) {
+  // Nur bei etwas zu tun: neue kundgemachte Netzentgelte oder Netzbetreiber ohne Netzbereich.
+  // Entwürfe erscheinen nur als Hinweis in Einstellungen › Kostenvergleich.
+  if (netzOffen && (netzOffen.offen > 0 || netzOffen.unbekannt > 0)) {
     const ab = netzOffen.gueltig_ab ? new Date(netzOffen.gueltig_ab + "T12:00:00").toLocaleDateString("de-AT", { day: "2-digit", month: "2-digit", year: "numeric" }) : "";
+    const unb = netzOffen.unbekannt === 1 ? "Ein Netzbetreiber ist" : `${netzOffen.unbekannt} Netzbetreiber sind`;
     alerts.push(
       <AlertCard
         key="netzentgelte"
         color="yellow"
-        title={`${netzOffen.entwurf ? "Entwurf: neue" : "Neue"} Netzentgelte${ab ? ` ab ${ab}` : ""}`}
-        description={(netzOffen.entwurf
-          ? "Ein Verordnungsentwurf liegt vor. Der Kostenvergleich rechnet weiter mit den bisherigen Werten."
-          : "Bitte prüfen und übernehmen. Bis dahin rechnet der Kostenvergleich mit den bisherigen Werten.")
-          + (netzOffen.unbekannt > 0
-            ? ` ${netzOffen.unbekannt === 1 ? "Ein Netzbetreiber ist" : `${netzOffen.unbekannt} Netzbetreiber sind`} noch keinem Netzbereich zugeordnet.`
-            : "")}
+        title={netzOffen.offen > 0 ? `Neue Netzentgelte${ab ? ` ab ${ab}` : ""}` : "Netzbetreiber ohne Netzbereich"}
+        description={(netzOffen.offen > 0
+          ? "Bitte prüfen und übernehmen. Ohne übernommene Werte rechnet der Kostenvergleich ab diesem Tag nicht."
+          : "")
+          + (netzOffen.unbekannt > 0 ? `${netzOffen.offen > 0 ? " " : ""}${unb} noch keinem Netzbereich zugeordnet.` : "")}
         linkHref={`/eegs/${eegId}/settings/kostenvergleich`}
         linkLabel="Netzentgelte prüfen"
       />

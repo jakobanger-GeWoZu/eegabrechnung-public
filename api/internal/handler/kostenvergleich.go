@@ -298,9 +298,9 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		resp.Netzbereiche = []string{}
 	}
 	resp.Hinweise = append(resp.Hinweise, netzHinweise...)
-	if len(unbekannt) > 0 && slices.ContainsFunc(tarife, func(t repository.KVTarifZeile) bool { return t.Netzbereich != "" }) {
+	if len(unbekannt) > 0 && mnetz.Fehlt == "" {
 		resp.Hinweise = append(resp.Hinweise, "Netzbereich für Netzbetreiber "+strings.Join(unbekannt, ", ")+
-			" unbekannt: gerechnet mit den allgemeinen Referenzwerten. Zuordnen unter Einstellungen › Kostenvergleich.")
+			" unbekannt: gerechnet nur mit dem Netzbereich der übrigen Zählpunkte. Zuordnen unter Einstellungen › Kostenvergleich.")
 	}
 
 	// Zeitraum: Kalenderjahr, begrenzt auf die gelieferten Daten (letzter vollständiger Tag).
@@ -333,7 +333,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		mengen[r.Period] = r
 	}
 
-	richtwertFehlt, einspeiseFehlt, tarifFehlt, netzAusEControl := false, false, false, false
+	richtwertFehlt, einspeiseFehlt, netzFehlt := false, false, false
 	ermaessigungen := []float64{} // je Monat verwendete Ermäßigung, ohne Doppelte
 	varSumme := map[string]kostenvergleich.Ergebnis{}
 	varFehlt := map[string]bool{}
@@ -391,12 +391,21 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		}
 
 		km := kvMonat{Monat: key, Von: mVon.Format("2006-01-02"), Bis: mBis.Format("2006-01-02"), Mengen: mg, EEG: eegBetr}
-		tz, ecNetz := tarifMitNetz(tarife, mnetz, m.Format("2006-01-02"))
-		if ecNetz {
-			netzAusEControl = true
+		// Kein stilles Ausweichen: Fehlen Netzwerte oder (ohne eigenen Vertrag) der
+		// Lieferanten- bzw. Einspeisepreis, wird der Monat nicht gerechnet.
+		tz, ohneNetz, lief := tarifMitNetz(tarife, mnetz, m.Format("2006-01-02"))
+		if tz == nil || ohneNetz {
+			netzFehlt = true
 		}
-		if tz == nil {
-			tarifFehlt = true
+		if mg.VerbrauchKwh > 0 && vertrag.LieferantCtKwh == nil && (lief == nil || lief.Tarif.LieferantCtKwh <= 0) {
+			richtwertFehlt = true
+			tz = nil
+		}
+		if mg.ErzeugungKwh > 0 && vertrag.EinspeiseCtKwh == nil && (lief == nil || lief.Tarif.EinspeiseCtKwh <= 0) {
+			einspeiseFehlt = true
+			tz = nil
+		}
+		if tz == nil || ohneNetz {
 			resp.Monate = append(resp.Monate, km)
 			continue
 		}
@@ -411,16 +420,12 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		}
 		if vertrag.LieferantCtKwh != nil {
 			t.LieferantCtKwh = *vertrag.LieferantCtKwh
-		} else if t.LieferantCtKwh <= 0 {
-			richtwertFehlt = true
 		}
 		if vertrag.LieferantGrundEur != nil {
 			t.LieferantGrundEur = *vertrag.LieferantGrundEur
 		}
 		if vertrag.EinspeiseCtKwh != nil {
 			t.EinspeiseCtKwh = *vertrag.EinspeiseCtKwh
-		} else if t.EinspeiseCtKwh <= 0 && mg.ErzeugungKwh > 0 {
-			einspeiseFehlt = true
 		}
 		km.Ergebnis = kostenvergleich.Runde(kostenvergleich.Rechne(mg, t, regeln, eegBetr))
 		km.Gerechnet = true
@@ -444,29 +449,26 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		resp.SummeMengen.EEGEinspeisungKwh += mg.EEGEinspeisungKwh
 		resp.SummeMengen.Monatsanteil += mg.Monatsanteil
 
-		seen := false
-		for _, x := range resp.Tarife {
-			if x.ID == tz.ID {
-				seen = true
+		for _, z := range []*repository.KVTarifZeile{tz, lief} {
+			if z == nil || slices.ContainsFunc(resp.Tarife, func(x kvTarifInfo) bool { return x.ID == z.ID }) {
+				continue
 			}
-		}
-		if !seen {
-			resp.Tarife = append(resp.Tarife, kvTarifInfo{ID: tz.ID, Quelle: tz.Quelle, GueltigAb: tz.GueltigAb,
-				Netzbetreiber: tz.Netzbetreiber, Netzbereich: tz.Netzbereich, Netzebene: tz.Netzebene, AbgerufenAm: tz.AbgerufenAm, Tarif: tz.Tarif})
-			if tz.Quelle == "econtrol" {
+			resp.Tarife = append(resp.Tarife, kvTarifInfo{ID: z.ID, Quelle: z.Quelle, GueltigAb: z.GueltigAb,
+				Netzbetreiber: z.Netzbetreiber, Netzbereich: z.Netzbereich, Netzebene: z.Netzebene, AbgerufenAm: z.AbgerufenAm, Tarif: z.Tarif})
+			if z.Quelle == "econtrol" {
 				resp.DatenquelleEControl = true
 			}
 		}
 	}
 	resp.Summe = kostenvergleich.Runde(resp.Summe)
 	resp.HatDaten = len(resp.Monate) > 0
-	resp.Varianten, resp.Spanne = kvVariantenAntwort(resp.Summe, vertrag.LieferantCtKwh != nil || vertrag.EinspeiseCtKwh != nil, varSumme, varFehlt, !tarifFehlt)
+	resp.Varianten, resp.Spanne = kvVariantenAntwort(resp.Summe, vertrag.LieferantCtKwh != nil || vertrag.EinspeiseCtKwh != nil, varSumme, varFehlt, !netzFehlt && !richtwertFehlt && !einspeiseFehlt)
 	resp.Von, resp.Bis = von.Format("2006-01-02"), bis.Format("2006-01-02")
 
 	// Annahmen für die Anzeige: Richtwert des neuesten verwendeten Tarifs.
 	var ref *repository.KVTarifZeile
 	if n := len(resp.Monate); n > 0 {
-		ref, _ = tarifMitNetz(tarife, mnetz, resp.Monate[n-1].Monat+"-01")
+		ref, _, _ = tarifMitNetz(tarife, mnetz, resp.Monate[n-1].Monat+"-01")
 	}
 	resp.Lieferant = kvAnnahmeLieferant{Quelle: "fehlt"}
 	if vertrag.LieferantCtKwh != nil {
@@ -499,17 +501,19 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		resp.Hinweise = append(resp.Hinweise, "Die Ermäßigung auf den Netz-Arbeitspreis ändert sich im Zeitraum ("+strings.Join(txt, ", ")+
 			"); jeder Monat ist mit seinem Wert gerechnet.")
 	}
-	if netzAusEControl {
-		resp.Hinweise = append(resp.Hinweise, "Netzentgelte und Abgaben stammen für einzelne Monate nur aus dem E-Control-Tarifkalkulator (Näherung, Netzebene 7). Bitte unter Einstellungen › Kostenvergleich die Netzentgelte aus der Datenquelle übernehmen.")
-	}
-	if tarifFehlt {
-		resp.Hinweise = append(resp.Hinweise, "Für einzelne Monate fehlen Netz- und Abgabenwerte (Referenzwerte der EEG); diese Monate sind nicht gerechnet.")
+	if netzFehlt {
+		was := mnetz.Fehlt
+		if was == "" {
+			was = "Netzentgelte übernehmen"
+		}
+		resp.Hinweise = append(resp.Hinweise, "Für einzelne Monate fehlen Netzentgelte und Abgaben; diese Monate sind nicht gerechnet. Erst "+was+
+			" (Einstellungen › Kostenvergleich › Netzentgelte).")
 	}
 	if richtwertFehlt {
-		resp.Hinweise = append(resp.Hinweise, "Es fehlt ein Lieferantenpreis: weder ein eigener Vertrag noch ein Richtwert ist hinterlegt.")
+		resp.Hinweise = append(resp.Hinweise, "Für einzelne Monate fehlt ein Lieferantenpreis; diese Monate sind nicht gerechnet. Erst Lieferantenwerte abrufen (Einstellungen › Kostenvergleich › Lieferant und Einspeisung) oder einen eigenen Vertrag eintragen.")
 	}
 	if einspeiseFehlt {
-		resp.Hinweise = append(resp.Hinweise, "Es fehlt ein Einspeisepreis für den Verkauf an einen Abnehmer; der Erlös ohne EEG ist daher 0.")
+		resp.Hinweise = append(resp.Hinweise, "Für einzelne Monate fehlt ein Einspeisepreis; diese Monate sind nicht gerechnet. Erst Lieferantenwerte abrufen (Einstellungen › Kostenvergleich › Lieferant und Einspeisung) oder einen eigenen Vertrag eintragen.")
 	}
 	if eeg.FeeBillingMode == "per_invoice" {
 		resp.Hinweise = append(resp.Hinweise, "Die EEG verrechnet Fixgebühren einmal je Abrechnungslauf; im Vergleich sind sie je Monat angesetzt.")

@@ -130,7 +130,7 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
       await api(`${base}/econtrol`, { method: "POST", body: JSON.stringify({
         plz: ecPlz, grid_operator_id: gid, gueltig_ab: ecAb, netzbetreiber: ecNb, bezug_produkt_id: bezugId, einspeise_produkt_id: einspId,
       }) });
-      setMsg("Werte aus dem E-Control-Tarifkalkulator gespeichert."); setVs(null); await laden();
+      setMsg("Lieferant und Einspeisung aus dem E-Control-Tarifkalkulator gespeichert."); setVs(null); await laden();
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
 
@@ -205,8 +205,8 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
       <NetzentgelteHinweis eegId={eegId} isAdmin={isAdmin} neuLaden={netzNeu} onGeaendert={laden} onEigeneWerte={eigeneWerte} onNetzbereiche={setBereiche} />
 
       <section className={card}>
-        <h2 className="text-base font-semibold text-slate-900">Mitgliederportal und Regeln für den EEG-Anteil</h2>
-        <label className="mt-4 flex items-start gap-2 text-sm text-slate-800">
+        <h2 className="text-base font-semibold text-slate-900">Mitgliederportal</h2>
+        <label className="mt-3 flex items-start gap-2 text-sm text-slate-800">
           <input type="checkbox" checked={portal} onChange={(e) => setPortal(e.target.checked)} disabled={!isAdmin} className="mt-1" />
           <span>
             Tab „Kosten“ im Mitgliederportal anzeigen
@@ -215,37 +215,19 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
             </span>
           </span>
         </label>
-        <div className="mt-4 grid gap-4 sm:grid-cols-3">
-          <label className="text-sm text-slate-700">Ermäßigung Netz-Arbeitspreis für EEG-Strom (%)
-            <input className={inp} value={red} onChange={(e) => setRed(e.target.value)} placeholder={`automatisch: ${ab.netz_reduktion_pct}`} disabled={!isAdmin} />
-          </label>
-          <label className="text-sm text-slate-700">Elektrizitätsabgabe für EEG-Strom
-            <select className={inp} value={elab} onChange={(e) => setElab(e.target.value)} disabled={!isAdmin}>
-              <option value="">automatisch ({ab.elektrizitaetsabgabe_befreit ? "entfällt" : "fällt an"})</option>
-              <option value="true">entfällt</option><option value="false">fällt an</option>
-            </select>
-          </label>
-          <label className="text-sm text-slate-700">Erneuerbaren-Förderbeitrag für EEG-Strom
-            <select className={inp} value={foer} onChange={(e) => setFoer(e.target.value)} disabled={!isAdmin}>
-              <option value="">automatisch ({ab.foerderbeitrag_befreit ? "entfällt" : "fällt an"})</option>
-              <option value="true">entfällt</option><option value="false">fällt an</option>
-            </select>
-          </label>
-        </div>
-        <p className="mt-2 text-xs text-slate-500">
-          Automatisch aus Gemeinschaftstyp {d.gemeinschaft_typ} und ECType {d.share_type}: EEG lokal (RC_L) 57 %, regional (RC_R) 28 %, andere Typen 0 %.
-          Elektrizitätsabgabe entfällt bei EEG und GEA, nicht bei BEG. Hat eine Zeile der Referenzwerte eine eigene Ermäßigung
-          (z. B. aus einer neuen Verordnung), gilt diese ab ihrem Datum.
-        </p>
-        {isAdmin && <button onClick={regelnSpeichern} className="mt-4 rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700">Speichern</button>}
+        {isAdmin && <button onClick={regelnSpeichern} className="mt-3 rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700">Speichern</button>}
       </section>
 
       {isAdmin && <EControlZugang eegId={eegId} onGeaendert={laden} />}
 
       <section className={card}>
-        <h2 className="text-base font-semibold text-slate-900">Werte aus dem E-Control-Tarifkalkulator</h2>
+        <h2 className="text-base font-semibold text-slate-900">Lieferant und Einspeisung (E-Control-Tarifkalkulator)</h2>
+        <p className="mt-1 text-xs text-slate-500">
+          Von hier kommen nur Lieferanten- und Einspeisepreise: Landesversorger, günstigstes Angebot, Durchschnitt. Netzentgelte und Abgaben kommen aus der Datenquelle oben;
+          die Werte des Tarifkalkulators dafür dienen nur zur Kontrolle.
+        </p>
         {!d.econtrol.konfiguriert ? (
-          <p className="mt-2 text-sm text-slate-600">Noch kein Zugang eingerichtet (siehe oben). Bis dahin Werte unten von Hand eintragen.</p>
+          <p className="mt-2 text-sm text-slate-600">Noch kein Zugang eingerichtet (siehe oben). Ohne Lieferantenwerte rechnet der Kostenvergleich nicht; ersatzweise unten von Hand eintragen.</p>
         ) : (
           <>
             {d.econtrol.testumgebung && (
@@ -265,9 +247,21 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
             {vs && (
               <div className="mt-4 space-y-4 text-sm">
                 <p className="text-slate-700">Netzgebiet: <strong>{vs.gewaehlt.name}</strong></p>
-                <p className="text-xs text-slate-500">Übernommen werden Lieferant, Einspeisung und Marktwerte. Netzentgelte und Abgaben unten sind nur ein Kontrollwert (Netzebene 7, heute): Gerechnet wird mit den Netzentgelten aus der Datenquelle (oben) oder von Hand; nur wenn es davon noch keine gibt, behelfsweise mit diesen.</p>
                 <table className="w-full text-sm">
                   <tbody className="divide-y divide-slate-100">
+                    {vs.markt.anzahl > 0 && <>
+                      <tr><td className="py-1">Günstigstes Angebot im Netzgebiet ({vs.markt.min_marke}: {vs.markt.min_name})</td><td className="text-right">{ct(vs.markt.min_ct_kwh)} + {eur(vs.markt.min_grund_eur_jahr)}/Jahr</td></tr>
+                      <tr><td className="py-1">Durchschnitt aller {vs.markt.anzahl} Angebote mit festem Preis</td><td className="text-right">{ct(vs.markt.avg_ct_kwh)} + {eur(vs.markt.avg_grund_eur_jahr)}/Jahr</td></tr>
+                    </>}
+                    {vs.markt_einspeise_max_ct_kwh > 0 && (
+                      <tr><td className="py-1">Einspeisung am Markt: höchste / durchschnittliche Vergütung</td><td className="text-right">{ct(vs.markt_einspeise_max_ct_kwh)} / {ct(vs.markt_einspeise_avg_ct_kwh)}</td></tr>
+                    )}
+                  </tbody>
+                </table>
+                <details className="text-xs text-slate-600">
+                  <summary className="cursor-pointer">Kontrollwerte Netz und Abgaben (Netzebene 7, heute; nicht zum Rechnen)</summary>
+                  <table className="mt-2 w-full text-sm">
+                    <tbody className="divide-y divide-slate-100">
                     <tr><td className="py-1">Netznutzungsentgelt, Arbeitspreis</td><td className="text-right">{ct(vs.netz_abgaben.netz_arbeit_ct_kwh)}</td></tr>
                     <tr><td className="py-1">Netzverlustentgelt</td><td className="text-right">{ct(vs.netz_abgaben.netz_verlust_ct_kwh)}</td></tr>
                     <tr><td className="py-1">Grundpauschale + Messentgelt</td><td className="text-right">{eur(vs.netz_abgaben.netz_fix_eur_jahr)}/Jahr</td></tr>
@@ -277,16 +271,10 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
                     {(vs.netz_abgaben.weitere_abgaben_ct_kwh || vs.netz_abgaben.weitere_abgaben_eur_jahr) ? (
                       <tr><td className="py-1">Weitere Abgaben</td><td className="text-right">{ct(vs.netz_abgaben.weitere_abgaben_ct_kwh)} + {eur(vs.netz_abgaben.weitere_abgaben_eur_jahr)}/Jahr</td></tr>
                     ) : null}
-                    {vs.markt.anzahl > 0 && <>
-                      <tr><td className="py-1">Günstigstes Angebot im Netzgebiet ({vs.markt.min_marke}: {vs.markt.min_name})</td><td className="text-right">{ct(vs.markt.min_ct_kwh)} + {eur(vs.markt.min_grund_eur_jahr)}/Jahr</td></tr>
-                      <tr><td className="py-1">Durchschnitt aller {vs.markt.anzahl} Angebote mit festem Preis</td><td className="text-right">{ct(vs.markt.avg_ct_kwh)} + {eur(vs.markt.avg_grund_eur_jahr)}/Jahr</td></tr>
-                    </>}
-                    {vs.markt_einspeise_max_ct_kwh > 0 && (
-                      <tr><td className="py-1">Einspeisung am Markt: höchste / durchschnittliche Vergütung</td><td className="text-right">{ct(vs.markt_einspeise_max_ct_kwh)} / {ct(vs.markt_einspeise_avg_ct_kwh)}</td></tr>
-                    )}
                     <tr className="text-slate-500"><td className="py-1">Netz + Abgaben brutto bei {vs.netz_abgaben.verbrauch_kwh} kWh laut Tarifkalkulator</td><td className="text-right">{eur(vs.netz_abgaben.brutto_jahr_eur)}/Jahr</td></tr>
-                  </tbody>
-                </table>
+                    </tbody>
+                  </table>
+                </details>
                 <label className="block text-slate-700">Richtwert Lieferant (örtlicher Landesversorger)
                   <select className={inp} value={bezugId} onChange={(e) => setBezugId(Number(e.target.value))}>
                     {vs.bezug_produkte.length === 0 && <option value={0}>kein berechenbares Produkt gefunden</option>}

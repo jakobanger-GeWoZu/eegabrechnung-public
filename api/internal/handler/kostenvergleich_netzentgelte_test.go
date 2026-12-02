@@ -183,11 +183,11 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 
 	a = lese(asAdmin("PUT", "/netzentgelte/auswahl", `{"netzbereich":"niederoesterreich","netzebene":7,"tarifart":""}`))
 	if len(a.Bereiche) != 1 || !a.Bereiche[0].Haupt || a.Bereiche[0].Wirksam.Tarifart != "nicht_leistungsgemessen" ||
-		len(a.Bereiche[0].Pakete) != 2 || a.OffenAnzahl != 2 {
+		len(a.Bereiche[0].Pakete) != 2 || a.OffenAnzahl != 1 {
 		t.Fatalf("nach Auswahl: offen=%d %+v", a.OffenAnzahl, a.Bereiche)
 	}
 	p26, p27 := paket(a, "2026-01-01"), paket(a, "2027-01-01")
-	if p26.Zustand != "offen" || p26.Bisher == nil || p26.Bisher.NetzArbeitCtKwh != 9 || p26.Bisher.ReduktionPct != 28 {
+	if p26.Zustand != "offen" || p27.Zustand != "entwurf" || p26.Bisher == nil || p26.Bisher.NetzArbeitCtKwh != 9 || p26.Bisher.ReduktionPct != 28 {
 		t.Errorf("2026: %+v bisher %+v", p26, p26.Bisher)
 	}
 	if p27.Status != "entwurf" || p27.Vorlage.NetzArbeitCtKwh != 7.53 || p27.Vorlage.LieferantCtKwh != 20 || *p27.VorlageReduktion != 22 {
@@ -280,7 +280,7 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 	if wien.Haupt || wien.Zeilen != "wien" || len(a.Unbekannt) != 0 || len(wien.Pakete) != 2 || wien.OffenAnzahl != 2 || !wien.Netzbetreiber[0].Eigene {
 		t.Fatalf("Wien nach Zuordnung: %+v", wien)
 	}
-	// Übernehmen für Wien: eigene Zeile, übrige Werte aus der allgemeinen Zeile; NÖ bleibt unberührt.
+	// Übernehmen für Wien: eigene Zeile nur mit Netzwerten (Lieferant bleibt in seinen Zeilen); NÖ bleibt unberührt.
 	a = lese(asAdmin("POST", "/netzentgelte/"+wien.Pakete[0].Fingerprint+"/uebernehmen", ""))
 	if bereich(a, "wien").OffenAnzahl != 1 || bereich(a, "niederoesterreich").OffenAnzahl != 0 {
 		t.Errorf("nach Übernehmen Wien: %+v", a.Bereiche)
@@ -292,7 +292,7 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 			zw = &tarife[i]
 		}
 	}
-	if zw == nil || zw.GueltigAb != "2026-01-01" || zw.Tarif.NetzArbeitCtKwh != 6.98 || zw.Tarif.LieferantCtKwh != 20 || zw.Quelle != "netzentgelte" || *zw.NetzReduktionPct != 28 {
+	if zw == nil || zw.GueltigAb != "2026-01-01" || zw.Tarif.NetzArbeitCtKwh != 6.98 || zw.Tarif.LieferantCtKwh != 0 || zw.Quelle != "netzentgelte" || *zw.NetzReduktionPct != 28 {
 		t.Fatalf("Zeile Wien: %+v", zw)
 	}
 	// Mitglieder: Zählpunkt in Wien → Zeile Wien, in NÖ → allgemeine Zeile.
@@ -309,10 +309,10 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 	if len(mw.Bereiche) != 1 || mw.Bereiche[0] != "wien" || len(unb) != 0 || mw.Genau != nil || len(hw) != 0 {
 		t.Fatalf("Netzbereiche Wien: %+v %v %v", mw, unb, hw)
 	}
-	// Ohne Zeilen für Wien: Hinweis, dass mit den allgemeinen Werten gerechnet wird.
+	// Ohne Zeilen für Wien: nicht mit den allgemeinen Werten rechnen, sondern sagen, was fehlt.
 	ohneWien := slices.DeleteFunc(slices.Clone(tarife), func(t repository.KVTarifZeile) bool { return t.Netzbereich == "wien" })
-	if _, _, hw := k.mitglied(memberW, []string{"AT009000"}, ohneWien); len(hw) != 1 || !strings.Contains(hw[0], "Wien") {
-		t.Errorf("Hinweis fehlender Netzbereich Wien: %v", hw)
+	if _, ohneNetz, _ := tarifMitNetz(ohneWien, mw, "2026-06-01"); !ohneNetz || !strings.Contains(mw.Fehlt, "Wien") {
+		t.Errorf("fehlender Netzbereich Wien: %v %q", ohneNetz, mw.Fehlt)
 	}
 	if z := tarifFuerMonat(tarife, mw, "2026-06-01"); z == nil || z.Netzbereich != "wien" {
 		t.Errorf("Mitglied Wien rechnet mit %+v", z)
@@ -377,11 +377,11 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 	tarife, _ = kvRepo.ListTarife(ctx, eegA)
 	k, _ = h.netzKontext(ctx, eA, nil)
 	mn, _, hw = k.mitglied(memberN, []string{"AT002000"}, tarife)
-	if mn.Genau == nil || len(hw) != 1 {
+	if mn.Genau == nil || len(hw) != 0 || !strings.Contains(mn.Fehlt, "Netzebene 6") {
 		t.Errorf("vor Übernehmen NE6: %+v %v", mn, hw)
 	}
-	if z := tarifFuerMonat(tarife, mn, "2026-06-01"); z == nil || z.Netzbereich != "" {
-		t.Errorf("ohne NE6-Zeile: allgemeine Zeile erwartet, %+v", z)
+	if _, ohneNetz, _ := tarifMitNetz(tarife, mn, "2026-06-01"); !ohneNetz {
+		t.Error("ohne NE6-Zeile darf nicht mit den allgemeinen Werten gerechnet werden")
 	}
 	a = lese(asAdmin("POST", "/netzentgelte/"+ne6.Pakete[0].Fingerprint+"/uebernehmen", ""))
 	tarife, _ = kvRepo.ListTarife(ctx, eegA)
