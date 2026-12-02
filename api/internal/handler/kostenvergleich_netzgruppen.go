@@ -94,7 +94,7 @@ func tarifFuerMonat(tarife []repository.KVTarifZeile, m kvMitgliedNetz, monatsbe
 // netzAutoritativ: Die Netzwerte und Abgaben der Zeile gelten. Nicht so bei Werten aus
 // dem E-Control-Tarifkalkulator (nur heute, nur Netzebene 7, aus Jahressummen
 // zurückgerechnet): Die dienen nur als Notbehelf, solange keine Zeile aus der
-// Datenquelle oder von Hand existiert. Alte E-Control-Zeilen haben netz_quelle ''.
+// Datenquelle oder von Hand existiert. Alte E-Control-Zeilen haben netz_quelle ”.
 func netzAutoritativ(z repository.KVTarifZeile) bool {
 	if z.NetzQuelle == kvNetzQuelleEControl {
 		return false
