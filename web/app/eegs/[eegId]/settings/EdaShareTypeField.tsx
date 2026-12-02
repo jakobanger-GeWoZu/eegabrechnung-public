@@ -3,8 +3,8 @@
 import { useState } from "react";
 
 // Auswahl lokale/regionale EEG (ECType RC_L/RC_R) im EDA-Tab. Der Wert geht an den
-// Netzbetreiber, deshalb: ohne gespeicherten Wert muss bewusst gewählt werden, und
-// eine Änderung eines bereits gesetzten Werts muss eigens bestätigt werden.
+// Netzbetreiber, deshalb muss eine Änderung eigens bestätigt werden. Ohne
+// gespeicherten Wert (ältere EEG) gilt wie bisher regional (RC_R).
 export default function EdaShareTypeField({
   stored,
   inputClass,
@@ -14,22 +14,13 @@ export default function EdaShareTypeField({
   inputClass: string;
   labelClass: string;
 }) {
-  const [value, setValue] = useState(stored);
-  const changed = stored !== "" && value !== stored;
+  const current = stored || "RC_R";
+  const [value, setValue] = useState(current);
+  const changed = value !== current;
 
   return (
     <div>
       <label className={labelClass}>Art der EEG (ECType gegenüber dem Netzbetreiber) *</label>
-      {stored === "" && (
-        <div className="mb-2 p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800">
-          <p className="font-medium">Bitte prüfen: lokale oder regionale EEG?</p>
-          <p className="mt-1">
-            Für diese EEG wurde noch nicht festgelegt, ob sie lokal oder regional ist. Bis dahin wird sie dem
-            Netzbetreiber als regional (RC_R) gemeldet. Bitte wählen Sie die Art, unter der der Netzbetreiber die
-            Gemeinschaft führt (steht im Vertrag bzw. in der Bestätigung des Netzbetreibers).
-          </p>
-        </div>
-      )}
       <select
         name="eda_share_type"
         required
@@ -37,9 +28,6 @@ export default function EdaShareTypeField({
         onChange={(e) => setValue(e.target.value)}
         className={inputClass}
       >
-        <option value="" disabled>
-          Bitte wählen …
-        </option>
         <option value="RC_L">Lokale EEG (RC_L)</option>
         <option value="RC_R">Regionale EEG (RC_R)</option>
       </select>
