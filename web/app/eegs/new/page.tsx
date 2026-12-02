@@ -55,7 +55,8 @@ export default function NewEEGPage() {
 
   const [formData, setFormData] = useState({
     name: "",
-    art: null as Art | null,
+    // Vorauswahl wie bisher: regionale EEG. Lokal muss bewusst gewählt werden.
+    art: "EEG_R" as Art | null,
     gemeinschaft_typ: "EEG" as Typ,
     gemeinschaft_id: "",
     eda_marktpartner_id: "",
