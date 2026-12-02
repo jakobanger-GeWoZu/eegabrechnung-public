@@ -16,6 +16,7 @@ import { getLoadPeakSettings, listPortalExtensions, updateLoadPeakSettings } fro
 import PortalExtensions from "./PortalExtensions";
 import InvoiceDesignPreview from "./InvoiceDesignPreview";
 import InvoiceEmailTextFields from "./InvoiceEmailTextFields";
+import EdaShareTypeField from "./EdaShareTypeField";
 import Link from "next/link";
 import { revalidatePath } from "next/cache";
 
@@ -1241,17 +1242,7 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
                 </p>
               </div>
               {edaShareType.selectable.length > 0 && (
-                <div>
-                  <label className={labelClass}>Gemeinschaftsart gegenüber dem Netzbetreiber (ECType)</label>
-                  <select name="eda_share_type" defaultValue={edaShareType.share_type} className={inputClass}>
-                    <option value="">Automatisch ({edaShareType.effective || "RC_R"})</option>
-                    <option value="RC_R">RC_R — regionale Energiegemeinschaft</option>
-                    <option value="RC_L">RC_L — lokale Energiegemeinschaft</option>
-                  </select>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Wird in der Teilnahmefaktor-Änderung als ECType gesendet. Standard ist RC_R; nur ändern, wenn der Netzbetreiber die Gemeinschaft als lokal führt.
-                  </p>
-                </div>
+                <EdaShareTypeField stored={edaShareType.share_type} inputClass={inputClass} labelClass={labelClass} />
               )}
             </div>
           </div>
