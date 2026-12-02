@@ -7,7 +7,7 @@ import EControlZugang from "./EControlZugang";
 import NetzentgelteHinweis, { type EigeneZiel, type NetzPaket } from "./NetzentgelteHinweis";
 
 interface TarifZeile {
-  id: string; netzbetreiber: string; netzbereich: string; gueltig_ab: string; quelle: "econtrol" | "manuell" | "netzentgelte"; plz: string;
+  id: string; netzbetreiber: string; netzbereich: string; netzebene: number; tarifart: string; gueltig_ab: string; quelle: "econtrol" | "manuell" | "netzentgelte"; plz: string;
   lieferant_name: string; produkt_name: string; tarif: KVTarif; abgerufen_am?: string;
   netz_reduktion_pct: number | null; netz_quelle: string;
 }
@@ -136,6 +136,8 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
   const [mRed, setMRed] = useState("");
   // Netzbereich der Zeile ('' = allgemein bzw. Hauptnetzbereich); Auswahl aus der Datenquelle.
   const [mBereich, setMBereich] = useState("");
+  const [mEbene, setMEbene] = useState(0); // 0 = Vorgabe des Netzbereichs
+  const [mArt, setMArt] = useState("");
   const [bereiche, setBereiche] = useState<{ wert: string; label: string }[]>([]);
   // Aus einem Vorschlag der Datenquelle vorbefüllt („Eigene Werte eintragen“).
   const [mVorschlag, setMVorschlag] = useState<{ fingerprint: string; gueltig_ab: string } | null>(null);
@@ -149,11 +151,11 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
   }
   function bearbeiten(z: TarifZeile) {
     setMVorschlag(null);
-    setMBereich(z.netzbereich || "");
+    setMBereich(z.netzbereich || ""); setMEbene(z.netzebene || 0); setMArt(z.tarifart || "");
     vorbefuellen(z.tarif, z.gueltig_ab, z.netzbetreiber, z.lieferant_name, z.produkt_name, z.netz_reduktion_pct);
   }
   function eigeneWerte(p: NetzPaket, ziel: EigeneZiel) {
-    setMBereich(ziel.netzbereich);
+    setMBereich(ziel.netzbereich); setMEbene(ziel.netzebene); setMArt(ziel.tarifart);
     setMVorschlag({ fingerprint: p.fingerprint, gueltig_ab: p.gueltig_ab });
     vorbefuellen(p.vorlage, p.gueltig_ab, "", p.vorlage_lieferant_name, p.vorlage_produkt_name, p.vorlage_netz_reduktion_pct);
   }
@@ -176,10 +178,10 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
     if (mNb.trim() !== "" && mBereich !== "") { setErr("Entweder Netzbetreiber oder Netzbereich angeben, nicht beides."); return; }
     try {
       await api(`${base}/tarife`, { method: "POST", body: JSON.stringify({
-        gueltig_ab: mAb, netzbetreiber: mNb, netzbereich: mBereich, lieferant_name: mLief, produkt_name: mProd, tarif, netz_reduktion_pct: red,
+        gueltig_ab: mAb, netzbetreiber: mNb, netzbereich: mBereich, netzebene: mBereich ? mEbene : 0, tarifart: mBereich && mEbene ? mArt : "", lieferant_name: mLief, produkt_name: mProd, tarif, netz_reduktion_pct: red,
         netzentgelte_fingerprint: mVorschlag?.fingerprint ?? "",
       }) });
-      setMsg("Referenzwerte gespeichert."); setForm({}); setMRed(""); setMBereich(""); setMVorschlag(null); setNetzNeu((x) => x + 1); await laden();
+      setMsg("Referenzwerte gespeichert."); setForm({}); setMRed(""); setMBereich(""); setMEbene(0); setMArt(""); setMVorschlag(null); setNetzNeu((x) => x + 1); await laden();
     } catch (e) { setErr((e as Error).message); }
   }
   async function loeschen(id: string) {
@@ -326,7 +328,10 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
                 {d.tarife.map((z) => (
                   <tr key={z.id}>
                     <td className="py-1">{z.gueltig_ab}</td>
-                    <td>{z.netzbetreiber ? `Netzbetreiber ${z.netzbetreiber}` : z.netzbereich ? `Netzbereich ${bereiche.find((o) => o.wert === z.netzbereich)?.label ?? z.netzbereich}` : "alle"}</td>
+                    <td>
+                      {z.netzbetreiber ? `Netzbetreiber ${z.netzbetreiber}` : z.netzbereich ? `Netzbereich ${bereiche.find((o) => o.wert === z.netzbereich)?.label ?? z.netzbereich}` : "alle"}
+                      {z.netzebene > 0 && <span className="block text-xs text-slate-500">nur Netzebene {z.netzebene}{z.tarifart ? `, ${z.tarifart.replace(/_/g, " ").replace("|", ", ")}` : ""}</span>}
+                    </td>
                     <td title={z.netz_quelle || undefined}>
                       {z.quelle === "econtrol" ? `E-Control${z.plz ? ` (PLZ ${z.plz})` : ""}` : z.quelle === "netzentgelte" ? "Datenquelle Netzentgelte" : "von Hand"}
                       {z.netz_quelle && z.quelle !== "netzentgelte" && <span className="block text-xs text-slate-500">Netz: Datenquelle</span>}
@@ -353,11 +358,11 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
       {isAdmin && (
         <section id="referenzwerte-von-hand" className={card}>
           <h2 className="text-base font-semibold text-slate-900">Referenzwerte von Hand</h2>
-          <p className="mt-1 text-xs text-slate-500">Alle Werte netto. Gleiche Kombination aus „gültig ab“, Netzbetreiber und Netzbereich überschreibt die bestehende Zeile.</p>
+          <p className="mt-1 text-xs text-slate-500">Alle Werte netto. Gleiche Kombination aus „gültig ab“, Netzbetreiber, Netzbereich und Netzebene überschreibt die bestehende Zeile.</p>
           {mVorschlag && (
             <p className="mt-2 rounded bg-blue-50 px-3 py-2 text-sm text-blue-800">
               Vorbefüllt mit den neuen Netzentgelten ab {mVorschlag.gueltig_ab}. Werte prüfen, anpassen und speichern; die Meldung gilt dann als erledigt.{" "}
-              <button onClick={() => { setMVorschlag(null); setForm({}); setMRed(""); setMBereich(""); }} className="underline">Verwerfen</button>
+              <button onClick={() => { setMVorschlag(null); setForm({}); setMRed(""); setMBereich(""); setMEbene(0); setMArt(""); }} className="underline">Verwerfen</button>
             </p>
           )}
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -369,6 +374,15 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
                 {mBereich && !bereiche.some((o) => o.wert === mBereich) && <option value={mBereich}>{mBereich}</option>}
               </select>
             </label>
+            {mBereich && (
+              <label className="text-sm text-slate-700">Nur für Zählpunkte mit Netzebene (optional)
+                <select className={inp} value={mEbene} onChange={(e) => { setMEbene(Number(e.target.value)); setMArt(""); }}>
+                  <option value={0}>Vorgabe des Netzbereichs</option>
+                  {[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>Netzebene {n}</option>)}
+                </select>
+                {mEbene > 0 && mArt && <span className="mt-1 block text-xs text-slate-500">Tarifart: {mArt.replace(/_/g, " ").replace("|", ", ")}</span>}
+              </label>
+            )}
             <label className="text-sm text-slate-700">Nur für Netzbetreiber (optional, z. B. AT002000)<input className={inp} value={mNb} onChange={(e) => setMNb(e.target.value)} maxLength={8} /></label>
             <label className="text-sm text-slate-700">Richtwert: Lieferant<input className={inp} value={mLief} onChange={(e) => setMLief(e.target.value)} /></label>
             <label className="text-sm text-slate-700">Richtwert: Produkt<input className={inp} value={mProd} onChange={(e) => setMProd(e.target.value)} /></label>

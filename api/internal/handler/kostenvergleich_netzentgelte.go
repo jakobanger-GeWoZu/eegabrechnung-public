@@ -120,14 +120,19 @@ type kvNetzNB struct {
 
 // kvNetzBereich: ein Netzbereich der EEG mit Auswahl und Vorschlägen.
 type kvNetzBereich struct {
-	Netzbereich string                `json:"netzbereich"`
-	Label       string                `json:"label"`
-	Haupt       bool                  `json:"haupt"`              // Werte liegen in den allgemeinen Zeilen
-	Zeilen      string                `json:"zeilen_netzbereich"` // Netzbereich der Referenzwert-Zeilen ('' = allgemein)
-	Auswahl     netzentgelte.Auswahl  `json:"auswahl"`            // gespeichert
-	Wirksam     netzentgelte.Auswahl  `json:"wirksam"`            // mit Standard-Tarifart
-	Netzebenen  []int                 `json:"netzebenen"`
-	Tarifarten  []netzentgelte.Option `json:"tarifarten"`
+	Netzbereich string `json:"netzbereich"`
+	Label       string `json:"label"`
+	Haupt       bool   `json:"haupt"`              // Werte liegen in den allgemeinen Zeilen
+	Zeilen      string `json:"zeilen_netzbereich"` // Netzbereich der Referenzwert-Zeilen ('' = allgemein)
+	// Abweichend: Zählpunkte dieses Netzbereichs mit eigener Netzebene/Tarifart; ihre
+	// Werte liegen in Zeilen genau für diese Netzebene und Tarifart.
+	Abweichend     bool                  `json:"abweichend"`
+	ZeilenEbene    int                   `json:"zeilen_netzebene"`
+	ZeilenTarifart string                `json:"zeilen_tarifart"`
+	Auswahl        netzentgelte.Auswahl  `json:"auswahl"` // gespeichert
+	Wirksam        netzentgelte.Auswahl  `json:"wirksam"` // mit Standard-Tarifart
+	Netzebenen     []int                 `json:"netzebenen"`
+	Tarifarten     []netzentgelte.Option `json:"tarifarten"`
 	// Netzbetreiber der aktiven Zählpunkte in diesem Netzbereich.
 	Netzbetreiber []kvNetzNB    `json:"netzbetreiber"`
 	Zaehlpunkte   int           `json:"zaehlpunkte"`
@@ -155,23 +160,20 @@ type kvNetzAntwort struct {
 
 func nahe(a, b float64) bool { return math.Abs(a-b) < 1e-4 }
 
-// netzZeileFuer: die Zeile ohne Netzbetreiber, die am Tag für den Netzbereich gilt –
-// zuerst eine Zeile genau dieses Netzbereichs, sonst die allgemeine (” = nur allgemeine).
-func netzZeileFuer(tarife []repository.KVTarifZeile, netzbereich, tag string) *repository.KVTarifZeile {
-	var bereiche []string
-	if netzbereich != "" {
-		bereiche = []string{netzbereich}
-	}
-	return tarifFuerMonat(tarife, nil, bereiche, tag)
-}
-
 // netzVorlage baut die Zeile, die „Übernehmen“ ab dem Stichtag speichern würde.
-func netzVorlage(p netzentgelte.Paket, basis *repository.KVTarifZeile) (kostenvergleich.Tarif, *float64, []string) {
+// fremd: die bisherige Zeile gilt für eine andere Netzebene (Gruppe mit eigener Netzebene
+// ohne eigene Zeile); ihre Netzwerte und Abgaben passen nicht und werden nicht übernommen.
+func netzVorlage(p netzentgelte.Paket, basis *repository.KVTarifZeile, fremd bool) (kostenvergleich.Tarif, *float64, []string) {
 	t := kostenvergleich.Tarif{UStPct: 20}
 	var red *float64
 	hinweise := []string{}
 	if basis != nil {
 		t, red = basis.Tarif, basis.NetzReduktionPct
+		if fremd {
+			t.NetzArbeitCtKwh, t.NetzVerlustCtKwh, t.NetzFixEurJahr = 0, 0, 0
+			t.ElAbgabeCtKwh, t.FoerderbeitragCtKwh, t.FoerderpauschaleEur = 0, 0, 0
+			red = nil
+		}
 	} else {
 		hinweise = append(hinweise, "Noch keine Referenzwerte: Lieferant und Einspeisung danach von Hand ergänzen.")
 	}
@@ -183,7 +185,7 @@ func netzVorlage(p netzentgelte.Paket, basis *repository.KVTarifZeile) (kostenve
 	}
 	if p.PauschaleEurJahr != nil {
 		t.NetzFixEurJahr = *p.PauschaleEurJahr
-	} else if p.NetzArbeitCtKwh != nil && basis != nil {
+	} else if p.NetzArbeitCtKwh != nil && basis != nil && !fremd {
 		hinweise = append(hinweise, "Fixe Netzkosten bleiben wie bisher; die Datenquelle nennt dafür keine Pauschale.")
 	}
 	fehlt := []string{}
@@ -202,7 +204,10 @@ func netzVorlage(p netzentgelte.Paket, basis *repository.KVTarifZeile) (kostenve
 	} else {
 		fehlt = append(fehlt, "Förderpauschale")
 	}
-	if len(fehlt) > 0 && basis != nil {
+	switch {
+	case len(fehlt) > 0 && fremd:
+		hinweise = append(hinweise, strings.Join(fehlt, ", ")+": für diesen Tag und diese Netzebene kein Wert in der Datenquelle, 0 eingesetzt. Bitte prüfen.")
+	case len(fehlt) > 0 && basis != nil:
 		hinweise = append(hinweise, strings.Join(fehlt, ", ")+": für diesen Tag noch kein Wert in der Datenquelle, bleibt wie bisher.")
 	}
 	if p.LeistungCtKw != nil {
@@ -248,34 +253,6 @@ func netzbereichAufloeser(d *netzentgelte.Stand, zu map[string]string) func(stri
 	}
 }
 
-// MitgliedNetzbereiche: Netzbereiche zu den Netzbetreiber-Kennungen eines Mitglieds.
-// Unbekannte Kennungen kommen in der zweiten Liste zurück.
-func (h *KostenvergleichHandler) mitgliedNetzbereiche(ctx context.Context, orgID uuid.UUID, nb []string) ([]string, []string) {
-	if len(nb) == 0 {
-		return nil, nil
-	}
-	st, err := h.repo.GetNetzStand(ctx)
-	if err != nil {
-		return nil, nb
-	}
-	zu, err := h.repo.NetzbetreiberZuordnung(ctx, orgID)
-	if err != nil {
-		zu = map[string]string{}
-	}
-	los := netzbereichAufloeser(st.Daten, zu)
-	var bereiche, unbekannt []string
-	for _, k := range nb {
-		if b, _, _ := los(k); b != "" {
-			if !slices.Contains(bereiche, b) {
-				bereiche = append(bereiche, b)
-			}
-		} else {
-			unbekannt = append(unbekannt, k)
-		}
-	}
-	return bereiche, unbekannt
-}
-
 // netzAntwort berechnet Netzbereiche, Vorschläge und ihren Zustand für eine EEG.
 func (h *KostenvergleichHandler) netzAntwort(ctx context.Context, eeg *domain.EEG) (kvNetzAntwort, *repository.NetzStand, error) {
 	out := kvNetzAntwort{Netzbereiche: []netzentgelte.Option{}, Bereiche: []kvNetzBereich{}, Unbekannt: []kvNetzUnbekannt{},
@@ -316,46 +293,40 @@ func (h *KostenvergleichHandler) netzAntwort(ctx context.Context, eeg *domain.EE
 	if err != nil {
 		return out, &st, err
 	}
-	zu, err := h.repo.NetzbetreiberZuordnung(ctx, eeg.OrganizationID)
+	k, err := h.netzKontext(ctx, eeg, &st)
 	if err != nil {
 		return out, &st, err
 	}
-	los := netzbereichAufloeser(&d, zu)
-	type gruppe struct {
-		nb []kvNetzNB
-		zp int
-	}
-	gruppen := map[string]*gruppe{}
-	var reihenfolge []string // nach Zahl der Zählpunkte (ListEEGNetzbetreiber sortiert absteigend)
+	nbJe := map[string][]kvNetzNB{}
 	for _, n := range nbs {
-		b, name, eigene := los(n.Kennung)
+		b, name, eigene := k.los(n.Kennung)
 		if b == "" || label[b] == "" {
 			out.Unbekannt = append(out.Unbekannt, kvNetzUnbekannt{Kennung: n.Kennung, Anzahl: n.Anzahl, Vorschlag: netzentgelte.BereichAusPLZ(n.PLZ)})
 			continue
 		}
-		g := gruppen[b]
-		if g == nil {
-			g = &gruppe{}
-			gruppen[b] = g
+		nbJe[b] = append(nbJe[b], kvNetzNB{Kennung: n.Kennung, Name: name, Anzahl: n.Anzahl, Eigene: eigene})
+	}
+	var reihenfolge []string
+	for b := range k.anzahl {
+		if label[b] != "" {
 			reihenfolge = append(reihenfolge, b)
 		}
-		g.nb = append(g.nb, kvNetzNB{Kennung: n.Kennung, Name: name, Anzahl: n.Anzahl, Eigene: eigene})
-		g.zp += n.Anzahl
 	}
-	slices.SortStableFunc(reihenfolge, func(a, b string) int { return gruppen[b].zp - gruppen[a].zp })
-
-	// Hauptnetzbereich: gespeichert, sonst der mit den meisten Zählpunkten.
-	hauptBereich := haupt.Netzbereich
-	if hauptBereich == "" && len(reihenfolge) > 0 {
-		hauptBereich = reihenfolge[0]
-		out.Vorschlag = hauptBereich
+	slices.SortFunc(reihenfolge, func(a, b string) int {
+		if k.anzahl[a] != k.anzahl[b] {
+			return k.anzahl[b] - k.anzahl[a]
+		}
+		return strings.Compare(a, b)
+	})
+	if haupt.Netzbereich == "" && k.hauptBereich != "" {
+		out.Vorschlag = k.hauptBereich
 	}
 	var liste []string
-	if hauptBereich != "" {
-		liste = append(liste, hauptBereich)
+	if k.hauptBereich != "" {
+		liste = append(liste, k.hauptBereich)
 	}
 	for _, b := range reihenfolge {
-		if b != hauptBereich {
+		if b != k.hauptBereich {
 			liste = append(liste, b)
 		}
 	}
@@ -363,10 +334,6 @@ func (h *KostenvergleichHandler) netzAntwort(ctx context.Context, eeg *domain.EE
 		return out, &st, nil
 	}
 
-	weitere, err := h.repo.ListNetzAuswahlWeitere(ctx, eeg.ID)
-	if err != nil {
-		return out, &st, err
-	}
 	tarife, err := h.repo.ListTarife(ctx, eeg.ID)
 	if err != nil {
 		return out, &st, err
@@ -386,92 +353,132 @@ func (h *KostenvergleichHandler) netzAntwort(ctx context.Context, eeg *domain.EE
 	}
 	heute := time.Now().In(viennaLoc).Format("2006-01-02")
 
+	// Zählpunkte mit eigener Netzebene/Tarifart je Netzbereich.
+	type abw struct {
+		a netzentgelte.Auswahl
+		n int
+	}
+	abweichend := map[string][]*abw{}
+	for _, z := range k.zps {
+		b, a, x := k.gruppe(z)
+		if !x || label[b] == "" {
+			continue
+		}
+		i := slices.IndexFunc(abweichend[b], func(g *abw) bool { return g.a == a })
+		if i < 0 {
+			abweichend[b] = append(abweichend[b], &abw{a: a})
+			i = len(abweichend[b]) - 1
+		}
+		abweichend[b][i].n++
+	}
+
 	for _, b := range liste {
-		nb := kvNetzBereich{Netzbereich: b, Label: label[b], Haupt: b == hauptBereich, Netzbetreiber: []kvNetzNB{},
+		nb := kvNetzBereich{Netzbereich: b, Label: label[b], Haupt: b == k.hauptBereich, Netzbetreiber: []kvNetzNB{},
 			Pakete: []kvNetzPaket{}, Tarifarten: []netzentgelte.Option{}, Netzebenen: []int{}}
 		if nb.Label == "" {
 			nb.Label = b
 		}
-		if g := gruppen[b]; g != nil {
-			nb.Netzbetreiber, nb.Zaehlpunkte = g.nb, g.zp
+		if g := nbJe[b]; g != nil {
+			nb.Netzbetreiber = g
 		}
+		nb.Zaehlpunkte = k.anzahl[b]
+		nb.Auswahl = k.vorgabe(b)
 		if nb.Haupt {
-			nb.Auswahl = haupt
-			nb.Auswahl.Netzbereich = b
-		} else {
-			nb.Zeilen = b
-			nb.Auswahl = netzentgelte.Auswahl{Netzbereich: b, Netzebene: 7}
-			if a, ok := weitere[b]; ok {
-				nb.Auswahl = a
-			}
+			nb.Auswahl.Tarifart = haupt.Tarifart
 		}
-		if nb.Auswahl.Netzebene == 0 {
-			nb.Auswahl.Netzebene = 7
-		}
-		nb.Wirksam = nb.Auswahl
+		nb.Wirksam = k.vorgabeWirksam(b)
+		nb.Zeilen = k.zeilen(b, nb.Wirksam, false).Bereich
 		nb.Netzebenen = netzentgelte.Netzebenen(d, b)
 		nb.Tarifarten = netzentgelte.Tarifarten(d, b, nb.Auswahl.Netzebene)
-		if nb.Wirksam.Tarifart == "" {
-			nb.Wirksam.Tarifart = netzentgelte.StandardTarifart(d, b, nb.Auswahl.Netzebene)
-		}
-
-		pakete := netzentgelte.Pakete(d, nb.Wirksam, out.Gemeinschaft)
-		for i, p := range pakete {
-			naechster := "9999-12-31" // Beginn des nächsten Stichtags = Ende dieses Pakets
-			if i+1 < len(pakete) {
-				naechster = pakete[i+1].GueltigAb
-			}
-			kp := kvNetzPaket{Paket: p, Zustand: "offen"}
-			basis := netzZeileFuer(tarife, nb.Zeilen, p.GueltigAb)
-			if basis != nil {
-				id := basis.ID
-				red := regeln.NetzReduktionPct
-				if basis.NetzReduktionPct != nil {
-					red = *basis.NetzReduktionPct
-				}
-				t := basis.Tarif
-				kp.Bisher = &kvNetzWerte{TarifID: &id, GueltigAb: basis.GueltigAb, Netzbereich: basis.Netzbereich,
-					NetzArbeitCtKwh: t.NetzArbeitCtKwh, NetzVerlustCtKwh: t.NetzVerlustCtKwh, NetzFixEurJahr: t.NetzFixEurJahr, ReduktionPct: red,
-					ElAbgabeCtKwh: t.ElAbgabeCtKwh, FoerderbeitragCtKwh: t.FoerderbeitragCtKwh, FoerderpauschaleEur: t.FoerderpauschaleEur}
-				kp.VorlageLieferant, kp.VorlageProdukt = basis.LieferantName, basis.ProduktName
-			}
-			kp.Vorlage, kp.VorlageReduktion, kp.Hinweise = netzVorlage(p, basis)
-
-			if e, ok := entByFP[p.Fingerprint]; ok {
-				e := e
-				kp.Entscheidung = &e
-				switch {
-				case e.Entscheidung != "spaeter":
-					kp.Zustand = e.Entscheidung
-				case e.SpaeterBis != nil && *e.SpaeterBis > heute:
-					kp.Zustand = "spaeter"
-				}
-			}
-			if kp.Zustand == "offen" {
-				// Schon erledigt: die EEG hat für den Zeitraum dieses Pakets (bis zum nächsten
-				// Stichtag) eigene Werte ab einem späteren Tag, oder die Zeile ab dem Stichtag
-				// enthält genau diese Werte. Eine Zeile erst ab einem späteren Stichtag deckt
-				// einen früheren Zeitraum nicht ab: Wer 2027 zuerst übernimmt, bekommt 2026
-				// trotzdem angeboten (Kostenvergleich für vergangene Jahre).
-				for _, z := range tarife {
-					if z.Netzbetreiber == "" && z.Netzbereich == nb.Zeilen && z.GueltigAb > p.GueltigAb && z.GueltigAb < naechster {
-						kp.Zustand = "abgedeckt"
-						break
-					}
-				}
-				if kp.Zustand == "offen" && basis != nil && basis.Netzbereich == nb.Zeilen && basis.GueltigAb == p.GueltigAb && netzGleich(p, kp.Bisher) {
-					kp.Zustand = "abgedeckt"
-				}
-			}
-			if kp.Zustand == "offen" {
-				nb.OffenAnzahl++
-			}
-			nb.Pakete = append(nb.Pakete, kp)
-		}
+		h.fuellePakete(&nb, d, out.Gemeinschaft, tarife, regeln, entByFP, heute)
 		out.OffenAnzahl += nb.OffenAnzahl
 		out.Bereiche = append(out.Bereiche, nb)
+
+		gruppen := abweichend[b]
+		slices.SortFunc(gruppen, func(x, y *abw) int {
+			if x.a.Netzebene != y.a.Netzebene {
+				return x.a.Netzebene - y.a.Netzebene
+			}
+			return strings.Compare(x.a.Tarifart, y.a.Tarifart)
+		})
+		for _, g := range gruppen {
+			s := k.zeilen(b, g.a, true)
+			ab := kvNetzBereich{Netzbereich: b, Label: nb.Label, Abweichend: true, Zeilen: s.Bereich, ZeilenEbene: s.Ebene, ZeilenTarifart: s.Tarifart,
+				Auswahl: g.a, Wirksam: g.a, Netzbetreiber: []kvNetzNB{}, Pakete: []kvNetzPaket{}, Zaehlpunkte: g.n,
+				Netzebenen: []int{}, Tarifarten: netzentgelte.Tarifarten(d, b, g.a.Netzebene)}
+			h.fuellePakete(&ab, d, out.Gemeinschaft, tarife, regeln, entByFP, heute)
+			out.OffenAnzahl += ab.OffenAnzahl
+			out.Bereiche = append(out.Bereiche, ab)
+		}
 	}
 	return out, &st, nil
+}
+
+func (nb *kvNetzBereich) scope() kvScope {
+	return kvScope{Bereich: nb.Zeilen, Ebene: nb.ZeilenEbene, Tarifart: nb.ZeilenTarifart}
+}
+
+// fuellePakete berechnet Vorschläge und ihren Zustand für einen Netzbereich bzw. eine
+// Gruppe von Zählpunkten mit eigener Netzebene.
+func (h *KostenvergleichHandler) fuellePakete(nb *kvNetzBereich, d netzentgelte.Stand, gemeinschaft string, tarife []repository.KVTarifZeile,
+	regeln kostenvergleich.Regeln, entByFP map[string]repository.NetzEntscheidung, heute string) {
+	scope := nb.scope()
+	pakete := netzentgelte.Pakete(d, nb.Wirksam, gemeinschaft)
+	for i, p := range pakete {
+		naechster := "9999-12-31" // Beginn des nächsten Stichtags = Ende dieses Pakets
+		if i+1 < len(pakete) {
+			naechster = pakete[i+1].GueltigAb
+		}
+		kp := kvNetzPaket{Paket: p, Zustand: "offen"}
+		basis := netzZeileFuer(tarife, scope, p.GueltigAb)
+		fremd := scope.genau() && basis != nil && scopeVon(*basis) != scope
+		if basis != nil && fremd {
+			kp.VorlageLieferant, kp.VorlageProdukt = basis.LieferantName, basis.ProduktName
+		} else if basis != nil {
+			id := basis.ID
+			red := regeln.NetzReduktionPct
+			if basis.NetzReduktionPct != nil {
+				red = *basis.NetzReduktionPct
+			}
+			t := basis.Tarif
+			kp.Bisher = &kvNetzWerte{TarifID: &id, GueltigAb: basis.GueltigAb, Netzbereich: basis.Netzbereich,
+				NetzArbeitCtKwh: t.NetzArbeitCtKwh, NetzVerlustCtKwh: t.NetzVerlustCtKwh, NetzFixEurJahr: t.NetzFixEurJahr, ReduktionPct: red,
+				ElAbgabeCtKwh: t.ElAbgabeCtKwh, FoerderbeitragCtKwh: t.FoerderbeitragCtKwh, FoerderpauschaleEur: t.FoerderpauschaleEur}
+			kp.VorlageLieferant, kp.VorlageProdukt = basis.LieferantName, basis.ProduktName
+		}
+		kp.Vorlage, kp.VorlageReduktion, kp.Hinweise = netzVorlage(p, basis, fremd)
+
+		if e, ok := entByFP[p.Fingerprint]; ok {
+			e := e
+			kp.Entscheidung = &e
+			switch {
+			case e.Entscheidung != "spaeter":
+				kp.Zustand = e.Entscheidung
+			case e.SpaeterBis != nil && *e.SpaeterBis > heute:
+				kp.Zustand = "spaeter"
+			}
+		}
+		if kp.Zustand == "offen" {
+			// Schon erledigt: die EEG hat für den Zeitraum dieses Pakets (bis zum nächsten
+			// Stichtag) eigene Werte ab einem späteren Tag, oder die Zeile ab dem Stichtag
+			// enthält genau diese Werte. Eine Zeile erst ab einem späteren Stichtag deckt
+			// einen früheren Zeitraum nicht ab: Wer 2027 zuerst übernimmt, bekommt 2026
+			// trotzdem angeboten (Kostenvergleich für vergangene Jahre).
+			for _, z := range tarife {
+				if z.Netzbetreiber == "" && scopeVon(z) == scope && z.GueltigAb > p.GueltigAb && z.GueltigAb < naechster {
+					kp.Zustand = "abgedeckt"
+					break
+				}
+			}
+			if kp.Zustand == "offen" && basis != nil && scopeVon(*basis) == scope && basis.GueltigAb == p.GueltigAb && netzGleich(p, kp.Bisher) {
+				kp.Zustand = "abgedeckt"
+			}
+		}
+		if kp.Zustand == "offen" {
+			nb.OffenAnzahl++
+		}
+		nb.Pakete = append(nb.Pakete, kp)
+	}
 }
 
 func netzGleich(p netzentgelte.Paket, b *kvNetzWerte) bool {
@@ -674,7 +681,7 @@ func (h *KostenvergleichHandler) PostNetzUebernehmen(w http.ResponseWriter, r *h
 	}
 	// Ohne gespeicherten Hauptnetzbereich wird der vorgeschlagene jetzt festgehalten,
 	// damit die allgemeinen Zeilen nicht später einem anderen Bereich zugerechnet werden.
-	if b.Haupt && b.Auswahl.Netzbereich != "" {
+	if b.Haupt && !b.Abweichend && b.Auswahl.Netzbereich != "" {
 		if cur, err := h.repo.GetNetzAuswahl(r.Context(), eeg.ID); err == nil && cur.Netzbereich == "" {
 			_ = h.repo.SetNetzAuswahl(r.Context(), eeg.ID, b.Auswahl)
 		}
@@ -686,13 +693,14 @@ func (h *KostenvergleichHandler) PostNetzUebernehmen(w http.ResponseWriter, r *h
 		jsonError(w, "query error", http.StatusInternalServerError)
 		return
 	}
-	basis := netzZeileFuer(tarife, b.Zeilen, p.GueltigAb)
-	if basis != nil && basis.GueltigAb == p.GueltigAb && basis.Netzbereich == b.Zeilen {
+	scope := b.scope()
+	basis := netzZeileFuer(tarife, scope, p.GueltigAb)
+	if basis != nil && basis.GueltigAb == p.GueltigAb && scopeVon(*basis) == scope {
 		err = h.repo.SetNetzWerte(r.Context(), basis.ID, repository.NetzWerte{
 			Arbeit: p.Vorlage.NetzArbeitCtKwh, Verlust: p.Vorlage.NetzVerlustCtKwh, Fix: p.Vorlage.NetzFixEurJahr, Reduktion: p.VorlageReduktion,
 			ElAbgabe: p.ElAbgabeCtKwh, Foerderbeitrag: p.FoerderbeitragCtKwh, Foerderpauschale: p.FoerderpauschaleEur, Herkunft: herkunft})
 	} else {
-		z := repository.KVTarifZeile{EegID: eeg.ID, Netzbereich: b.Zeilen, GueltigAb: p.GueltigAb, Quelle: "netzentgelte", Tarif: p.Vorlage,
+		z := repository.KVTarifZeile{EegID: eeg.ID, Netzbereich: scope.Bereich, Netzebene: scope.Ebene, Tarifart: scope.Tarifart, GueltigAb: p.GueltigAb, Quelle: "netzentgelte", Tarif: p.Vorlage,
 			NetzReduktionPct: p.VorlageReduktion, NetzQuelle: herkunft, LieferantName: p.VorlageLieferant, ProduktName: p.VorlageProdukt}
 		if basis != nil {
 			z.PLZ = basis.PLZ

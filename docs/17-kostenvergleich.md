@@ -39,7 +39,8 @@ Netzentgelte und EEG-Ermäßigungen ändern sich mit jeder neuen Verordnung, man
 Die API lädt die Datenquelle alle 6 Stunden (`NETZENTGELTE_URL`, leer = Standardadresse, `off` = aus) und behält bei einem Fehler den letzten guten Stand. **Übernommen wird nichts automatisch.** Jede EEG wählt unter Einstellungen › Kostenvergleich › „Netzentgelte aus der gemeinsamen Datenquelle“:
 
 - **Netzbereich**: erkennt das Tool an der Zählpunktnummer. Die ersten 8 Zeichen (z. B. `AT002000`) nennen den Netzbetreiber, die Netzbetreiber-Liste der Datenquelle ordnet ihn einem Netzbereich zu. Kennt die Liste einen Netzbetreiber nicht, erscheint er unter „Netzbetreiber ohne Netzbereich“; ein Admin wählt den Netzbereich einmal (Vorschlag aus der PLZ der Zählpunkte), das gilt für alle EEGs der Organisation.
-- Je Netzbereich der EEG eine eigene **Netzebene** (Haushalte: 7) und **Tarifart** (automatisch: nicht leistungsgemessen, bei Netzebene 7 mit Übergangsregel, falls vorhanden).
+- Je Netzbereich der EEG eine **Vorgabe** für Netzebene (Haushalte: 7) und Tarifart (automatisch: nicht leistungsgemessen, bei Netzebene 7 mit Übergangsregel, falls vorhanden).
+- **Netzebene je Zählpunkt**: Auf der Mitgliedsseite in der Karte „Kostenvergleich“ unter „Netzebene je Zählpunkt“ lässt sich für jeden Zählpunkt eine eigene Netzebene und Tarifart wählen (z. B. Gewerbebetrieb auf Netzebene 6). Dann erscheint in den Einstellungen ein eigener Abschnitt „Netzbereich …, Netzebene 6“ mit eigenen Meldungen und eigenen Referenzwerten. Gerechnet wird mit den Bezugs-Zählpunkten des Mitglieds; haben sie verschiedene Netzebenen, gilt der erste und der Kostenvergleich weist darauf hin. Solange für die Netzebene nichts übernommen ist, rechnet das Mitglied mit den allgemeinen Werten (mit Hinweis).
 - Der **Hauptnetzbereich** (bei lokalen und regionalen EEGs der einzige) schreibt in die allgemeinen Referenzwerte. Hat eine BEG oder P2P-Gemeinschaft Zählpunkte in mehreren Netzbereichen, bekommt jeder weitere Netzbereich eigene Referenzwert-Zeilen („Gilt für: Netzbereich …“). Jedes Mitglied wird mit dem Netzbereich seiner Zählpunkte gerechnet; Reihenfolge: Zeile für den Netzbetreiber, dann für den Netzbereich, dann allgemein.
 - Die Ermäßigung ergibt sich aus Gemeinschaftstyp und ECType (EEG lokal bzw. regional; GEA und BEG ohne).
 - **Abgaben** kommen aus derselben Quelle: Elektrizitätsabgabe (Haushalt bei Netzebene 7 nicht leistungsgemessen, sonst „sonstige“), Erneuerbaren-Förderbeitrag (Arbeit + Netzverlust) und Förderpauschale samt Förderbeitrag je Zählpunkt. Ein Förderbeitrag je kW wird nur angezeigt.
@@ -102,6 +103,7 @@ PUT    /api/v1/eegs/{eegID}/kostenvergleich/econtrol-zugang         (Admin) {umg
 DELETE /api/v1/eegs/{eegID}/kostenvergleich/econtrol-zugang         (Admin)
 GET    /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte            (Vorschläge, Stand der Datenquelle)
 PUT    /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte/auswahl    (Admin) {netzbereich, netzebene, tarifart, haupt}
+GET/PUT /api/v1/eegs/{eegID}/members/{memberID}/kostenvergleich/zaehlpunkte (PUT Admin) {meter_point_id, netzebene|null, tarifart}
 PUT    /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte/netzbetreiber (Admin) {kennung, netzbereich} – Netzbereich für einen unbekannten Netzbetreiber, gilt für die Organisation; leer = Zuordnung entfernen
 POST   /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte/aktualisieren (Admin, höchstens 1× je Minute)
 POST   /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte/{fingerprint}/uebernehmen (Admin, nur in Kraft)

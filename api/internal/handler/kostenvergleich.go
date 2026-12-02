@@ -97,6 +97,7 @@ type kvTarifInfo struct {
 	GueltigAb     string                `json:"gueltig_ab"`
 	Netzbetreiber string                `json:"netzbetreiber"`
 	Netzbereich   string                `json:"netzbereich"`
+	Netzebene     int                   `json:"netzebene"`
 	AbgerufenAm   *time.Time            `json:"abgerufen_am,omitempty"`
 	Tarif         kostenvergleich.Tarif `json:"tarif"`
 }
@@ -252,39 +253,6 @@ func (h *KostenvergleichHandler) regelnFuer(ctx context.Context, eeg *domain.EEG
 	return r, share
 }
 
-// tarifFuerMonat: die neueste Zeile mit gueltig_ab ≤ Monatsbeginn. Vorrang: Zeile
-// für einen Netzbetreiber des Mitglieds, dann für einen seiner Netzbereiche, dann die
-// allgemeine Zeile (beides leer).
-func tarifFuerMonat(tarife []repository.KVTarifZeile, nb, bereiche []string, monatsbeginn string) *repository.KVTarifZeile {
-	passt := func(t *repository.KVTarifZeile) int {
-		switch {
-		case t.Netzbetreiber != "":
-			if slices.Contains(nb, t.Netzbetreiber) {
-				return 3
-			}
-			return 0
-		case t.Netzbereich != "":
-			if slices.Contains(bereiche, t.Netzbereich) {
-				return 2
-			}
-			return 0
-		}
-		return 1
-	}
-	var best *repository.KVTarifZeile
-	for i := range tarife {
-		t := &tarife[i]
-		p := passt(t)
-		if p == 0 || t.GueltigAb > monatsbeginn {
-			continue
-		}
-		if best == nil || p > passt(best) || (p == passt(best) && t.GueltigAb > best.GueltigAb) {
-			best = t
-		}
-	}
-	return best
-}
-
 var errKVMemberFremd = errors.New("member not in eeg")
 
 // rechne baut den Vergleich eines Mitglieds für ein Kalenderjahr.
@@ -319,12 +287,17 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	if nb != nil {
 		resp.Netzbetreiber = nb
 	}
-	// Netzbereich je Zählpunkt aus der Netzbetreiber-Kennung (Referenzwerte je Netzbereich).
-	bereiche, unbekannt := h.mitgliedNetzbereiche(ctx, eeg.OrganizationID, nb)
-	resp.Netzbereiche = bereiche
+	// Netzbereich, Netzebene und Tarifart je Zählpunkt (Referenzwerte je Geltungsbereich).
+	nk, err := h.netzKontext(ctx, eeg, nil)
+	if err != nil {
+		return resp, err
+	}
+	mnetz, unbekannt, netzHinweise := nk.mitglied(memberID, nb, tarife)
+	resp.Netzbereiche = mnetz.Bereiche
 	if resp.Netzbereiche == nil {
 		resp.Netzbereiche = []string{}
 	}
+	resp.Hinweise = append(resp.Hinweise, netzHinweise...)
 	if len(unbekannt) > 0 && slices.ContainsFunc(tarife, func(t repository.KVTarifZeile) bool { return t.Netzbereich != "" }) {
 		resp.Hinweise = append(resp.Hinweise, "Netzbereich für Netzbetreiber "+strings.Join(unbekannt, ", ")+
 			" unbekannt: gerechnet mit den allgemeinen Referenzwerten. Zuordnen unter Einstellungen › Kostenvergleich.")
@@ -418,7 +391,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		}
 
 		km := kvMonat{Monat: key, Von: mVon.Format("2006-01-02"), Bis: mBis.Format("2006-01-02"), Mengen: mg, EEG: eegBetr}
-		tz := tarifFuerMonat(tarife, nb, bereiche, m.Format("2006-01-02"))
+		tz := tarifFuerMonat(tarife, mnetz, m.Format("2006-01-02"))
 		if tz == nil {
 			tarifFehlt = true
 			resp.Monate = append(resp.Monate, km)
@@ -476,7 +449,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		}
 		if !seen {
 			resp.Tarife = append(resp.Tarife, kvTarifInfo{ID: tz.ID, Quelle: tz.Quelle, GueltigAb: tz.GueltigAb,
-				Netzbetreiber: tz.Netzbetreiber, Netzbereich: tz.Netzbereich, AbgerufenAm: tz.AbgerufenAm, Tarif: tz.Tarif})
+				Netzbetreiber: tz.Netzbetreiber, Netzbereich: tz.Netzbereich, Netzebene: tz.Netzebene, AbgerufenAm: tz.AbgerufenAm, Tarif: tz.Tarif})
 			if tz.Quelle == "econtrol" {
 				resp.DatenquelleEControl = true
 			}
@@ -490,7 +463,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	// Annahmen für die Anzeige: Richtwert des neuesten verwendeten Tarifs.
 	var ref *repository.KVTarifZeile
 	if n := len(resp.Monate); n > 0 {
-		ref = tarifFuerMonat(tarife, nb, bereiche, resp.Monate[n-1].Monat+"-01")
+		ref = tarifFuerMonat(tarife, mnetz, resp.Monate[n-1].Monat+"-01")
 	}
 	resp.Lieferant = kvAnnahmeLieferant{Quelle: "fehlt"}
 	if vertrag.LieferantCtKwh != nil {
@@ -727,8 +700,11 @@ func (h *KostenvergleichHandler) PutEinstellungen(w http.ResponseWriter, r *http
 }
 
 type kvTarifBody struct {
-	Netzbetreiber string                `json:"netzbetreiber"`
-	Netzbereich   string                `json:"netzbereich"` // '' = alle; sonst nur für diesen Netzbereich
+	Netzbetreiber string `json:"netzbetreiber"`
+	Netzbereich   string `json:"netzbereich"` // '' = alle; sonst nur für diesen Netzbereich
+	// Netzebene/Tarifart: 0/'' = Vorgabe; sonst nur für Zählpunkte mit dieser Netzebene (braucht netzbereich).
+	Netzebene     int                   `json:"netzebene"`
+	Tarifart      string                `json:"tarifart"`
 	GueltigAb     string                `json:"gueltig_ab"`
 	PLZ           string                `json:"plz"`
 	LieferantName string                `json:"lieferant_name"`
@@ -792,6 +768,12 @@ func (h *KostenvergleichHandler) PostTarif(w http.ResponseWriter, r *http.Reques
 		jsonError(w, "netzbereich ungültig (nicht zusammen mit netzbetreiber)", http.StatusBadRequest)
 		return
 	}
+	body.Tarifart = strings.TrimSpace(body.Tarifart)
+	if body.Netzebene < 0 || body.Netzebene > 7 || len(body.Tarifart) > 80 ||
+		((body.Netzebene != 0 || body.Tarifart != "") && (body.Netzbereich == "" || body.Netzebene == 0)) {
+		jsonError(w, "netzebene ungültig (1 bis 7, nur zusammen mit netzbereich)", http.StatusBadRequest)
+		return
+	}
 	if !pruefeTarif(body.Tarif) {
 		jsonError(w, "Werte außerhalb des zulässigen Bereichs", http.StatusBadRequest)
 		return
@@ -801,7 +783,7 @@ func (h *KostenvergleichHandler) PostTarif(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	z, err := h.repo.UpsertTarif(r.Context(), repository.KVTarifZeile{
-		EegID: eeg.ID, Netzbetreiber: nb, Netzbereich: body.Netzbereich, GueltigAb: body.GueltigAb, Quelle: "manuell", PLZ: strings.TrimSpace(body.PLZ),
+		EegID: eeg.ID, Netzbetreiber: nb, Netzbereich: body.Netzbereich, Netzebene: body.Netzebene, Tarifart: body.Tarifart, GueltigAb: body.GueltigAb, Quelle: "manuell", PLZ: strings.TrimSpace(body.PLZ),
 		LieferantName: strings.TrimSpace(body.LieferantName), ProduktName: strings.TrimSpace(body.ProduktName), Tarif: body.Tarif,
 		NetzReduktionPct: body.NetzReduktionPct,
 	})

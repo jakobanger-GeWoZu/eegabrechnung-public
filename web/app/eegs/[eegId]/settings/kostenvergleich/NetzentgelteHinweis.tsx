@@ -28,6 +28,7 @@ interface Option { wert: string; label: string }
 interface Auswahl { netzbereich: string; netzebene: number; tarifart: string }
 interface Bereich {
   netzbereich: string; label: string; haupt: boolean; zeilen_netzbereich: string;
+  abweichend: boolean; zeilen_netzebene: number; zeilen_tarifart: string;
   auswahl: Auswahl; wirksam: Auswahl; netzebenen: number[]; tarifarten: Option[];
   netzbetreiber: { kennung: string; name: string; zaehlpunkte: number; eigene_zuordnung: boolean }[];
   zaehlpunkte: number; pakete: NetzPaket[]; offen_anzahl: number;
@@ -44,7 +45,7 @@ interface Antwort {
   offen_anzahl: number;
 }
 /** Ziel für „Eigene Werte eintragen“: Netzbereich der Referenzwert-Zeile ('' = allgemein) und sein Name. */
-export interface EigeneZiel { netzbereich: string; label: string }
+export interface EigeneZiel { netzbereich: string; netzebene: number; tarifart: string; label: string }
 
 async function api(path: string, init?: RequestInit) {
   const res = await fetch(path, { cache: "no-store", ...init, headers: { "Content-Type": "application/json", ...(init?.headers || {}) } });
@@ -174,18 +175,18 @@ export default function NetzentgelteHinweis({ eegId, isAdmin, neuLaden, onGeaend
       )}
 
       {d.bereiche.map((b) => (
-        <BereichAbschnitt key={b.netzbereich} b={b} d={d} mehrere={mehrere} isAdmin={isAdmin} busy={busy}
+        <BereichAbschnitt key={`${b.netzbereich}|${b.zeilen_netzebene}|${b.zeilen_tarifart}`} b={b} d={d} mehrere={mehrere} isAdmin={isAdmin} busy={busy}
           onAuswahl={(a) => auswahlSpeichern(a, b.haupt)}
           onHaupt={(neu) => auswahlSpeichern({ netzbereich: neu, netzebene: 7, tarifart: "" }, true)}
           onUebernehmen={uebernehmen} onSpaeter={spaeter}
-          onEigene={(p) => onEigeneWerte(p, { netzbereich: b.zeilen_netzbereich, label: b.label })} />
+          onEigene={(p) => onEigeneWerte(p, { netzbereich: b.zeilen_netzbereich, netzebene: b.zeilen_netzebene, tarifart: b.zeilen_tarifart, label: b.abweichend ? `${b.label}, Netzebene ${b.zeilen_netzebene}` : b.label })} />
       ))}
       {err && <p className="mt-3 text-sm text-red-600">{err}</p>}
 
       {q.version && d.bereiche.length > 0 && (
         <p className="mt-4 text-xs text-slate-500">
           {d.gemeinschaft ? `Ermäßigung für ${GEMEINSCHAFT[d.gemeinschaft]} (aus Gemeinschaftstyp und ECType).` : "Für diesen Gemeinschaftstyp gibt es keine Ermäßigung auf das Netzentgelt."}
-          {mehrere && " Die Werte des Hauptnetzbereichs gelten allgemein; jeder weitere Netzbereich bekommt eigene Referenzwerte, mit denen seine Mitglieder gerechnet werden."}
+          {mehrere && " Die Werte des Hauptnetzbereichs gelten allgemein; jeder weitere Netzbereich und jede eigene Netzebene bekommt eigene Referenzwerte, mit denen die betroffenen Mitglieder gerechnet werden."}
         </p>
       )}
 
@@ -221,8 +222,14 @@ function BereichAbschnitt({ b, d, mehrere, isAdmin, busy, onAuswahl, onHaupt, on
   return (
     <div className={mehrere ? "mt-5 border-t border-slate-200 pt-4" : "mt-4"}>
       <div className="flex flex-wrap items-baseline gap-x-2">
-        <h3 className="text-sm font-semibold text-slate-900">Netzbereich {b.label}</h3>
-        {mehrere && <span className="text-xs text-slate-500">{b.haupt ? "Hauptnetzbereich, allgemeine Referenzwerte" : "eigene Referenzwerte"}</span>}
+        <h3 className="text-sm font-semibold text-slate-900">
+          Netzbereich {b.label}{b.abweichend && `, Netzebene ${b.zeilen_netzebene}`}
+        </h3>
+        {b.abweichend ? (
+          <span className="text-xs text-slate-500">
+            {b.zaehlpunkte} Zählpunkt{b.zaehlpunkte === 1 ? "" : "e"} mit eigener Netzebene ({b.tarifarten.find((o) => o.wert === b.wirksam.tarifart)?.label ?? b.wirksam.tarifart}), eigene Referenzwerte. Festgelegt beim Mitglied.
+          </span>
+        ) : mehrere && <span className="text-xs text-slate-500">{b.haupt ? "Hauptnetzbereich, allgemeine Referenzwerte" : "eigene Referenzwerte"}</span>}
       </div>
       {b.netzbetreiber.length > 0 && (
         <p className="text-xs text-slate-500">
@@ -235,7 +242,7 @@ function BereichAbschnitt({ b, d, mehrere, isAdmin, busy, onAuswahl, onHaupt, on
       {offen.map((p) => <PaketKarte key={p.fingerprint} p={p} isAdmin={isAdmin} busy={busy}
         onUebernehmen={() => onUebernehmen(p)} onSpaeter={() => onSpaeter(p)} onEigene={() => onEigene(p)} gemeinschaft={d.gemeinschaft} />)}
 
-      <div className="mt-3 grid gap-3 sm:grid-cols-3">
+      {!b.abweichend && <div className="mt-3 grid gap-3 sm:grid-cols-3">
         {b.haupt && (
           <label className="text-sm text-slate-700">Hauptnetzbereich
             <select className={inp} value={hauptNeu} onChange={(e) => setHauptNeu(e.target.value)} disabled={!isAdmin}>
@@ -243,18 +250,19 @@ function BereichAbschnitt({ b, d, mehrere, isAdmin, busy, onAuswahl, onHaupt, on
             </select>
           </label>
         )}
-        <label className="text-sm text-slate-700">Netzebene
+        <label className="text-sm text-slate-700">Netzebene (Vorgabe)
           <select className={inp} value={ebene} onChange={(e) => { setEbene(Number(e.target.value)); setArt(""); }} disabled={!isAdmin}>
             {[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>Netzebene {n}{n === 7 ? " (Haushalte)" : ""}</option>)}
           </select>
         </label>
-        <label className="text-sm text-slate-700">Tarifart
+        <label className="text-sm text-slate-700">Tarifart (Vorgabe)
           <select className={inp} value={art} onChange={(e) => setArt(e.target.value)} disabled={!isAdmin || !ebeneGleich}>
             <option value="">automatisch{b.wirksam.tarifart && ebeneGleich ? ` (${b.tarifarten.find((o) => o.wert === b.wirksam.tarifart)?.label ?? b.wirksam.tarifart})` : ""}</option>
             {ebeneGleich && b.tarifarten.map((o) => <option key={o.wert} value={o.wert}>{o.label}</option>)}
           </select>
         </label>
-      </div>
+        <p className="text-xs text-slate-500 sm:col-span-3">Netzebene und Tarifart gelten für alle Zählpunkte dieses Netzbereichs, die beim Mitglied keine eigene Netzebene haben.</p>
+      </div>}
       {isAdmin && b.haupt && hauptNeu !== b.netzbereich && (
         <button disabled={busy} onClick={() => onHaupt(hauptNeu)} className="mt-2 rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700 disabled:opacity-50">Hauptnetzbereich ändern</button>
       )}

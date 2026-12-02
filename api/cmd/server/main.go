@@ -487,6 +487,8 @@ func main() {
 		r.Post("/eegs/{eegID}/kostenvergleich/econtrol-zugang/pruefen", kostenvergleichHandler.PruefeEControlZugang)
 		r.Get("/eegs/{eegID}/members/{memberID}/kostenvergleich", kostenvergleichHandler.GetMemberKostenvergleich)
 		r.Put("/eegs/{eegID}/members/{memberID}/kostenvergleich/vertrag", kostenvergleichHandler.PutMemberVertrag)
+		r.Get("/eegs/{eegID}/members/{memberID}/kostenvergleich/zaehlpunkte", kostenvergleichHandler.GetMemberZPNetz)
+		r.Put("/eegs/{eegID}/members/{memberID}/kostenvergleich/zaehlpunkte", kostenvergleichHandler.PutMemberZPNetz)
 		// Portal-Erweiterungen: zusätzliche Tabs im Mitgliederportal (Liste ohne Schlüssel;
 		// Anlegen, Ändern, Schlüssel erneuern und Löschen nur für Admins).
 		r.Get("/eegs/{eegID}/portal-extensions", eegHandler.ListPortalExtensions)

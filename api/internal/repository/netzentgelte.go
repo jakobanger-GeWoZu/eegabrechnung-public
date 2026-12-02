@@ -246,3 +246,57 @@ func (r *KostenvergleichRepository) SetNetzbetreiberZuordnung(ctx context.Contex
 	}
 	return nil
 }
+
+// ZPNetz: aktiver Zählpunkt mit eigener Netzebene/Tarifart (nil/” = Vorgabe).
+type ZPNetz struct {
+	MeterPointID uuid.UUID `json:"meter_point_id"`
+	MemberID     uuid.UUID `json:"member_id"`
+	Zaehlpunkt   string    `json:"zaehlpunkt"`
+	Anlagenname  string    `json:"anlagenname"`
+	Richtung     string    `json:"energierichtung"`
+	PLZ          string    `json:"-"`
+	Netzebene    *int      `json:"netzebene"`
+	Tarifart     string    `json:"tarifart"`
+}
+
+// ListZaehlpunkteNetz: aktive Zählpunkte einer EEG (memberID != nil: nur eines Mitglieds),
+// sortiert nach Mitglied und Zählpunkt.
+func (r *KostenvergleichRepository) ListZaehlpunkteNetz(ctx context.Context, eegID uuid.UUID, memberID *uuid.UUID) ([]ZPNetz, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT mp.id, mp.member_id, mp.zaehlpunkt, mp.anlagenname, mp.energierichtung,
+		       COALESCE(NULLIF(mp.plz, ''), m.plz, ''), kz.netzebene, COALESCE(kz.tarifart, '')
+		  FROM meter_points mp JOIN members m ON m.id = mp.member_id
+		  LEFT JOIN kostenvergleich_zaehlpunkt kz ON kz.meter_point_id = mp.id
+		 WHERE m.eeg_id = $1 AND mp.abgemeldet_am IS NULL AND ($2::uuid IS NULL OR mp.member_id = $2)
+		 ORDER BY mp.member_id, mp.zaehlpunkt`, eegID, memberID)
+	if err != nil {
+		return nil, fmt.Errorf("list zaehlpunkte netz: %w", err)
+	}
+	defer rows.Close()
+	out := []ZPNetz{}
+	for rows.Next() {
+		var z ZPNetz
+		if err := rows.Scan(&z.MeterPointID, &z.MemberID, &z.Zaehlpunkt, &z.Anlagenname, &z.Richtung, &z.PLZ, &z.Netzebene, &z.Tarifart); err != nil {
+			return nil, err
+		}
+		out = append(out, z)
+	}
+	return out, rows.Err()
+}
+
+// SetZaehlpunktNetz speichert Netzebene/Tarifart eines Zählpunkts (nil und ” = Vorgabe, Zeile wird entfernt).
+func (r *KostenvergleichRepository) SetZaehlpunktNetz(ctx context.Context, meterPointID uuid.UUID, netzebene *int, tarifart string, userID *uuid.UUID) error {
+	var err error
+	if netzebene == nil && tarifart == "" {
+		_, err = r.db.Exec(ctx, `DELETE FROM kostenvergleich_zaehlpunkt WHERE meter_point_id = $1`, meterPointID)
+	} else {
+		_, err = r.db.Exec(ctx, `INSERT INTO kostenvergleich_zaehlpunkt (meter_point_id, netzebene, tarifart, user_id)
+			VALUES ($1, $2, $3, $4) ON CONFLICT (meter_point_id) DO UPDATE
+			SET netzebene = EXCLUDED.netzebene, tarifart = EXCLUDED.tarifart, user_id = EXCLUDED.user_id, am = now()`,
+			meterPointID, netzebene, tarifart, userID)
+	}
+	if err != nil {
+		return fmt.Errorf("set zaehlpunkt netz: %w", err)
+	}
+	return nil
+}

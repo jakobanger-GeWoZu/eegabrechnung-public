@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -56,6 +57,8 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 				{"id":"noe-2026","netzbereich":"niederoesterreich","netzebene":7,"messart":"nicht_leistungsgemessen","gueltig_ab":"2026-01-01","gueltig_bis":"2026-12-31",
 				 "status":"in_kraft","arbeitspreis_ct_kwh":8.1,"netzverlust_ct_kwh":0.3,"pauschale_eur_jahr":40,
 				 "quelle":{"titel":"SNE-V","bgbl":"BGBl. II Nr. 1/2026","fundstelle":"§ 5","url":"https://example.org/a.pdf"}},
+				{"id":"noe-2026-ne6","netzbereich":"niederoesterreich","netzebene":6,"messart":"leistungsgemessen","gueltig_ab":"2026-01-01","status":"in_kraft",
+				 "arbeitspreis_ct_kwh":2.56,"netzverlust_ct_kwh":0.349,"quelle":{"titel":"SNE-V","fundstelle":"§ 5","url":"https://example.org/a.pdf"}},
 				{"id":"wien-2026","netzbereich":"wien","netzebene":7,"messart":"nicht_leistungsgemessen","gueltig_ab":"2026-01-01","status":"in_kraft",
 				 "arbeitspreis_ct_kwh":6.98,"netzverlust_ct_kwh":0.4,"pauschale_eur_jahr":50,"quelle":{"titel":"SNE-V","fundstelle":"§ 5","url":"https://example.org/a.pdf"}},` + ne2027 + `]}`))
 		case "/v1/eeg-reduktionen.json":
@@ -135,7 +138,7 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 	bereich := func(a kvNetzAntwort, b string) kvNetzBereich {
 		t.Helper()
 		for _, x := range a.Bereiche {
-			if x.Netzbereich == b {
+			if x.Netzbereich == b && !x.Abweichend {
 				return x
 			}
 		}
@@ -293,21 +296,106 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 		t.Fatalf("Zeile Wien: %+v", zw)
 	}
 	// Mitglieder: Zählpunkt in Wien → Zeile Wien, in NÖ → allgemeine Zeile.
-	bw, unb := h.mitgliedNetzbereiche(ctx, orgA, []string{"AT009000"})
-	if len(bw) != 1 || bw[0] != "wien" || len(unb) != 0 {
-		t.Fatalf("Netzbereiche Wien: %v %v", bw, unb)
+	memberW, memberN := uuid.New(), uuid.New()
+	exec(`INSERT INTO members (id, eeg_id, mitglieds_nr, name1, email) VALUES ($1,$3,'2','W','w@example.invalid'), ($2,$3,'3','N','n@example.invalid')`, memberW, memberN, eegA)
+	exec(`INSERT INTO meter_points (member_id, eeg_id, zaehlpunkt, energierichtung, plz) VALUES
+		($1,$3,'AT0090000000000000000000000000003','CONSUMPTION','1010'), ($2,$3,'AT0020000000000000000000000000004','CONSUMPTION','2700')`, memberW, memberN, eegA)
+	eA, _ := repository.NewEEGRepository(pool, key).GetByID(ctx, eegA, orgA)
+	k, err := h.netzKontext(ctx, eA, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if z := tarifFuerMonat(tarife, []string{"AT009000"}, bw, "2026-06-01"); z == nil || z.Netzbereich != "wien" {
+	mw, unb, _ := k.mitglied(memberW, []string{"AT009000"}, tarife)
+	if len(mw.Bereiche) != 1 || mw.Bereiche[0] != "wien" || len(unb) != 0 || mw.Genau != nil {
+		t.Fatalf("Netzbereiche Wien: %+v %v", mw, unb)
+	}
+	if z := tarifFuerMonat(tarife, mw, "2026-06-01"); z == nil || z.Netzbereich != "wien" {
 		t.Errorf("Mitglied Wien rechnet mit %+v", z)
 	}
-	bn, _ := h.mitgliedNetzbereiche(ctx, orgA, []string{"AT002000"})
-	if z := tarifFuerMonat(tarife, []string{"AT002000"}, bn, "2026-06-01"); z == nil || z.Netzbereich != "" || z.Tarif.NetzArbeitCtKwh != 8.1 {
+	mn, _, _ := k.mitglied(memberN, []string{"AT002000"}, tarife)
+	if z := tarifFuerMonat(tarife, mn, "2026-06-01"); z == nil || z.Netzbereich != "" || z.Tarif.NetzArbeitCtKwh != 8.1 {
 		t.Errorf("Mitglied NÖ rechnet mit %+v", z)
 	}
 	// Die Zuordnung gilt nur für die eigene Organisation.
-	if _, unbB := h.mitgliedNetzbereiche(ctx, orgB, []string{"AT009000"}); len(unbB) != 1 {
-		t.Errorf("Organisation B sieht Zuordnung von A: %v", unbB)
+	eB, _ := repository.NewEEGRepository(pool, key).GetByID(ctx, eegB, orgB)
+	kB, err := h.netzKontext(ctx, eB, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if b := kB.bereichVon("AT0090000000000000000000000000003"); b != "" {
+		t.Errorf("Organisation B sieht Zuordnung von A: %q", b)
+	}
+
+	// Netzebene je Zählpunkt: Mitglied N auf Netzebene 6 → eigene Meldung und eigene Zeile.
+	r.Get("/eegs/{eegID}/members/{memberID}/kostenvergleich/zaehlpunkte", h.GetMemberZPNetz)
+	r.Put("/eegs/{eegID}/members/{memberID}/kostenvergleich/zaehlpunkte", h.PutMemberZPNetz)
+	zpBase := "/eegs/" + eegA.String() + "/members/" + memberN.String() + "/kostenvergleich/zaehlpunkte"
+	rec := call("GET", zpBase, "", user, orgA, "user")
+	var zl struct {
+		Zaehlpunkte []kvZPNetzInfo `json:"zaehlpunkte"`
+	}
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &zl) != nil || len(zl.Zaehlpunkte) != 1 ||
+		zl.Zaehlpunkte[0].Netzbereich != "niederoesterreich" || zl.Zaehlpunkte[0].Wirksam.Netzebene != 7 || zl.Zaehlpunkte[0].Abweichend {
+		t.Fatalf("Zählpunkte N: %d %s", rec.Code, rec.Body.String())
+	}
+	mpN := zl.Zaehlpunkte[0].MeterPointID
+	for name, c := range map[string]struct {
+		rec  *httptest.ResponseRecorder
+		want int
+	}{
+		"user ändert":       {call("PUT", zpBase, `{"meter_point_id":"`+mpN.String()+`","netzebene":6}`, user, orgA, "user"), 403},
+		"fremde org":        {call("PUT", zpBase, `{"meter_point_id":"`+mpN.String()+`","netzebene":6}`, adminB, orgB, "admin"), 404},
+		"netzebene 8":       {call("PUT", zpBase, `{"meter_point_id":"`+mpN.String()+`","netzebene":8}`, admin, orgA, "admin"), 400},
+		"fremder zählpunkt": {call("PUT", zpBase, `{"meter_point_id":"`+uuid.NewString()+`","netzebene":6}`, admin, orgA, "admin"), 404},
+		"tarifart falsch":   {call("PUT", zpBase, `{"meter_point_id":"`+mpN.String()+`","netzebene":6,"tarifart":"nicht_leistungsgemessen"}`, admin, orgA, "admin"), 400},
+	} {
+		if c.rec.Code != c.want {
+			t.Errorf("%s: got %d, want %d (%s)", name, c.rec.Code, c.want, c.rec.Body.String())
+		}
+	}
+	rec = call("PUT", zpBase, `{"meter_point_id":"`+mpN.String()+`","netzebene":6}`, admin, orgA, "admin")
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &zl) != nil || !zl.Zaehlpunkte[0].Abweichend ||
+		zl.Zaehlpunkte[0].Wirksam.Netzebene != 6 || zl.Zaehlpunkte[0].Wirksam.Tarifart != "leistungsgemessen" {
+		t.Fatalf("Netzebene 6: %d %s", rec.Code, rec.Body.String())
+	}
+	a = lese(asAdmin("GET", "/netzentgelte", ""))
+	var ne6 *kvNetzBereich
+	for i := range a.Bereiche {
+		if a.Bereiche[i].Abweichend {
+			ne6 = &a.Bereiche[i]
+		}
+	}
+	if ne6 == nil || ne6.Netzbereich != "niederoesterreich" || ne6.ZeilenEbene != 6 || ne6.Zaehlpunkte != 1 || len(ne6.Pakete) != 2 || ne6.OffenAnzahl != 2 ||
+		ne6.Pakete[0].Vorlage.NetzFixEurJahr != 0 || ne6.Pakete[0].Vorlage.ElAbgabeCtKwh != 0 || ne6.Pakete[0].Vorlage.LieferantCtKwh != 20 {
+		t.Fatalf("Gruppe Netzebene 6: %+v", ne6)
+	}
+	tarife, _ = kvRepo.ListTarife(ctx, eegA)
+	k, _ = h.netzKontext(ctx, eA, nil)
+	mn, _, hw := k.mitglied(memberN, []string{"AT002000"}, tarife)
+	if mn.Genau == nil || len(hw) != 1 {
+		t.Errorf("vor Übernehmen NE6: %+v %v", mn, hw)
+	}
+	if z := tarifFuerMonat(tarife, mn, "2026-06-01"); z == nil || z.Netzbereich != "" {
+		t.Errorf("ohne NE6-Zeile: allgemeine Zeile erwartet, %+v", z)
+	}
+	a = lese(asAdmin("POST", "/netzentgelte/"+ne6.Pakete[0].Fingerprint+"/uebernehmen", ""))
+	tarife, _ = kvRepo.ListTarife(ctx, eegA)
+	mn, _, hw = k.mitglied(memberN, []string{"AT002000"}, tarife)
+	if z := tarifFuerMonat(tarife, mn, "2026-06-01"); z == nil || z.Netzebene != 6 || z.Netzbereich != "niederoesterreich" || z.Tarif.NetzArbeitCtKwh != 2.56 || len(hw) != 0 {
+		t.Errorf("mit NE6-Zeile: %+v %v", z, hw)
+	}
+	// Mitglied A (NE7, gleicher Netzbereich) rechnet weiter mit der allgemeinen Zeile.
+	ma, _, _ := k.mitglied(memberA, []string{"AT002000", "AT009000"}, tarife)
+	if z := tarifFuerMonat(tarife, ma, "2026-06-01"); z == nil || z.Netzebene != 0 {
+		t.Errorf("Mitglied A: %+v", z)
+	}
+	// Zurück auf die Vorgabe: Gruppe verschwindet.
+	rec = call("PUT", zpBase, `{"meter_point_id":"`+mpN.String()+`","netzebene":null}`, admin, orgA, "admin")
+	a = lese(asAdmin("GET", "/netzentgelte", ""))
+	if rec.Code != 200 || slices.ContainsFunc(a.Bereiche, func(b kvNetzBereich) bool { return b.Abweichend }) {
+		t.Errorf("nach Zurücksetzen: %d %+v", rec.Code, a.Bereiche)
+	}
+
 	// Auswahl für einen weiteren Netzbereich ändert den Hauptnetzbereich nicht.
 	a = lese(asAdmin("PUT", "/netzentgelte/auswahl", `{"netzbereich":"wien","netzebene":6,"tarifart":"","haupt":false}`))
 	if bereich(a, "wien").Auswahl.Netzebene != 6 || a.Auswahl.Netzbereich != "niederoesterreich" || !bereich(a, "niederoesterreich").Haupt {

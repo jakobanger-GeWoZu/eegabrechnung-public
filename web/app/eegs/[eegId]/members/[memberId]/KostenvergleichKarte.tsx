@@ -8,6 +8,7 @@ import { useCallback, useState } from "react";
 import Link from "next/link";
 import KostenvergleichAnsicht from "@/components/kostenvergleich-ansicht";
 import type { KVAntwort, KVVertrag } from "@/lib/kostenvergleich";
+import ZPNetzebenen from "./ZPNetzebenen";
 
 export default function KostenvergleichKarte({ eegId, memberId }: { eegId: string; memberId: string }) {
   const jetzt = new Date().getFullYear();
@@ -60,6 +61,9 @@ export default function KostenvergleichKarte({ eegId, memberId }: { eegId: strin
             {laedt ? "Rechne…" : "Berechnen"}
           </button>
         )}
+      </div>
+      <div className="px-6 py-4 border-b border-slate-100">
+        <ZPNetzebenen eegId={eegId} memberId={memberId} onGeaendert={() => { if (data) laden(data.jahr); }} />
       </div>
       {(data || fehler) && (
         <div className="px-6 py-5">

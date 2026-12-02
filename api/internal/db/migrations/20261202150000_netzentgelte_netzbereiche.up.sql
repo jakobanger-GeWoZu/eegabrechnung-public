@@ -26,8 +26,21 @@ CREATE TABLE IF NOT EXISTS kostenvergleich_netz_auswahl (
     PRIMARY KEY (eeg_id, netzbereich)
 );
 
--- Referenzwerte je Netzbereich ('' = alle Netzbereiche bzw. Hauptnetzbereich).
+-- Netzebene und Tarifart je Zählpunkt (leer = Vorgabe des Netzbereichs bzw. der EEG,
+-- ohne Vorgabe Netzebene 7 mit der Standard-Tarifart der Datenquelle).
+CREATE TABLE IF NOT EXISTS kostenvergleich_zaehlpunkt (
+    meter_point_id uuid PRIMARY KEY REFERENCES meter_points(id) ON DELETE CASCADE,
+    netzebene      integer CHECK (netzebene BETWEEN 1 AND 7),
+    tarifart       text NOT NULL DEFAULT '' CHECK (length(tarifart) <= 80),
+    user_id        uuid REFERENCES users(id) ON DELETE SET NULL,
+    am             timestamptz NOT NULL DEFAULT now()
+);
+
+-- Referenzwerte je Netzbereich ('' = alle Netzbereiche bzw. Hauptnetzbereich) und je
+-- Netzebene/Tarifart (0/'' = Vorgabe; sonst nur für Zählpunkte mit genau dieser Netzebene).
 ALTER TABLE kostenvergleich_tarife ADD COLUMN IF NOT EXISTS netzbereich text NOT NULL DEFAULT '';
+ALTER TABLE kostenvergleich_tarife ADD COLUMN IF NOT EXISTS netzebene integer NOT NULL DEFAULT 0 CHECK (netzebene BETWEEN 0 AND 7);
+ALTER TABLE kostenvergleich_tarife ADD COLUMN IF NOT EXISTS tarifart text NOT NULL DEFAULT '' CHECK (length(tarifart) <= 80);
 DROP INDEX IF EXISTS kostenvergleich_tarife_uidx;
 CREATE UNIQUE INDEX IF NOT EXISTS kostenvergleich_tarife_uidx
-    ON kostenvergleich_tarife (eeg_id, netzbetreiber, netzbereich, gueltig_ab);
+    ON kostenvergleich_tarife (eeg_id, netzbetreiber, netzbereich, netzebene, tarifart, gueltig_ab);
