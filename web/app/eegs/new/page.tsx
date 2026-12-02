@@ -17,6 +17,20 @@ const TYP_INFO: Record<Typ, { prefix: string; label: string; multiNb: boolean }>
   EVA: { prefix: "SC", label: "Eigenversorgungsanlage", multiNb: true },
 };
 
+// Auswahl „Art der Gemeinschaft“. Eine EEG wird gleich beim Anlegen als lokal
+// oder regional festgelegt; daraus ergibt sich der ECType (RC_L/RC_R), den der
+// Netzbetreiber erwartet. Bei GEA/BEG/P2P/EVA folgt er aus dem Typ.
+type Art = "EEG_L" | "EEG_R" | Exclude<Typ, "EEG">;
+
+const ART_INFO: Record<Art, { typ: Typ; titel: string; label: string; shareType: "" | "RC_L" | "RC_R" }> = {
+  EEG_L: { typ: "EEG", titel: "Lokale EEG", label: "Erneuerbare-Energie-Gemeinschaft, lokal (RC_L)", shareType: "RC_L" },
+  EEG_R: { typ: "EEG", titel: "Regionale EEG", label: "Erneuerbare-Energie-Gemeinschaft, regional (RC_R)", shareType: "RC_R" },
+  GEA: { typ: "GEA", titel: "GEA", label: TYP_INFO.GEA.label, shareType: "" },
+  BEG: { typ: "BEG", titel: "BEG", label: TYP_INFO.BEG.label, shareType: "" },
+  P2P: { typ: "P2P", titel: "P2P", label: TYP_INFO.P2P.label, shareType: "" },
+  EVA: { typ: "EVA", titel: "EVA", label: TYP_INFO.EVA.label, shareType: "" },
+};
+
 function validateGemeinschaftId(v: string): string | null {
   if (!v) return null;
   if (!v.startsWith("AT")) return 'Muss mit "AT" beginnen.';
@@ -41,6 +55,7 @@ export default function NewEEGPage() {
 
   const [formData, setFormData] = useState({
     name: "",
+    art: null as Art | null,
     gemeinschaft_typ: "EEG" as Typ,
     gemeinschaft_id: "",
     eda_marktpartner_id: "",
@@ -48,19 +63,22 @@ export default function NewEEGPage() {
     eda_netzbetreiber_id: "",
   });
   const [touched, setTouched] = useState({ gemeinschaft_id: false, eda_marktpartner_id: false });
+  const [artTouched, setArtTouched] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const gemeinschaftIdError = validateGemeinschaftId(formData.gemeinschaft_id);
   const marktpartnerIdError = validateMarktpartnerId(formData.eda_marktpartner_id, formData.gemeinschaft_typ);
-  const isValid = !gemeinschaftIdError && !marktpartnerIdError;
+  const artError = formData.art ? null : "Bitte wählen Sie die Art der Gemeinschaft.";
+  const isValid = !gemeinschaftIdError && !marktpartnerIdError && !artError;
 
   const marktpartnerPrefix = TYP_INFO[formData.gemeinschaft_typ].prefix;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setTouched({ gemeinschaft_id: true, eda_marktpartner_id: true });
-    if (!session?.accessToken || !isValid) return;
+    setArtTouched(true);
+    if (!session?.accessToken || !isValid || !formData.art) return;
 
     setLoading(true);
     setError(null);
@@ -72,6 +90,7 @@ export default function NewEEGPage() {
         body: JSON.stringify({
           name: formData.name,
           gemeinschaft_typ: formData.gemeinschaft_typ,
+          eda_share_type: ART_INFO[formData.art].shareType,
           gemeinschaft_id: formData.gemeinschaft_id,
           eda_marktpartner_id: formData.eda_marktpartner_id,
           netzbetreiber: formData.netzbetreiber,
@@ -154,36 +173,47 @@ export default function NewEEGPage() {
                 Art der Gemeinschaft *
               </label>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {(Object.keys(TYP_INFO) as Typ[]).map((typ) => (
+                {(Object.keys(ART_INFO) as Art[]).map((art) => (
                   <label
-                    key={typ}
+                    key={art}
                     className={`flex items-start gap-3 px-4 py-3 border rounded-lg cursor-pointer transition-colors ${
-                      formData.gemeinschaft_typ === typ
+                      formData.art === art
                         ? "border-blue-500 bg-blue-50 text-blue-800"
                         : "border-slate-300 hover:bg-slate-50 text-slate-700"
                     }`}
                   >
                     <input
                       type="radio"
-                      name="gemeinschaft_typ"
-                      value={typ}
-                      checked={formData.gemeinschaft_typ === typ}
+                      name="art"
+                      value={art}
+                      required
+                      checked={formData.art === art}
                       onChange={() => setFormData({
                         ...formData,
-                        gemeinschaft_typ: typ,
-                        eda_marktpartner_id: "",
+                        art,
+                        gemeinschaft_typ: ART_INFO[art].typ,
+                        // Präfix der Marktpartner-ID hängt vom Typ ab; lokal ↔ regional behält sie.
+                        eda_marktpartner_id: ART_INFO[art].typ === formData.gemeinschaft_typ ? formData.eda_marktpartner_id : "",
                       })}
                       className="accent-blue-600 mt-0.5 shrink-0"
                     />
                     <div>
-                      <span className="block font-medium">{typ}</span>
+                      <span className="block font-medium">{ART_INFO[art].titel}</span>
                       <span className="block text-xs text-slate-500 mt-0.5">
-                        {TYP_INFO[typ].label}
+                        {ART_INFO[art].label}
                       </span>
                     </div>
                   </label>
                 ))}
               </div>
+              {artTouched && artError ? (
+                <p className="mt-1.5 text-xs text-red-600">{artError}</p>
+              ) : (
+                <p className="mt-1.5 text-xs text-slate-400">
+                  Lokal oder regional legt fest, wie die EEG beim Netzbetreiber geführt wird (ECType). Später nur
+                  bewusst in den Einstellungen (Tab EDA) änderbar.
+                </p>
+              )}
             </div>
 
             {/* Gemeinschafts-ID */}
@@ -265,7 +295,7 @@ export default function NewEEGPage() {
                     Erstelle...
                   </span>
                 ) : (
-                  `${formData.gemeinschaft_typ} anlegen`
+                  `${formData.art ? ART_INFO[formData.art].titel : "Gemeinschaft"} anlegen`
                 )}
               </button>
               <Link
