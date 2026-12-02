@@ -201,9 +201,12 @@ export default async function EEGOverviewPage({ params }: Props) {
         key="netzentgelte"
         color="yellow"
         title={`${netzOffen.entwurf ? "Entwurf: neue" : "Neue"} Netzentgelte${ab ? ` ab ${ab}` : ""}`}
-        description={netzOffen.entwurf
+        description={(netzOffen.entwurf
           ? "Ein Verordnungsentwurf liegt vor. Der Kostenvergleich rechnet weiter mit den bisherigen Werten."
-          : "Bitte prüfen und übernehmen. Bis dahin rechnet der Kostenvergleich mit den bisherigen Werten."}
+          : "Bitte prüfen und übernehmen. Bis dahin rechnet der Kostenvergleich mit den bisherigen Werten.")
+          + (netzOffen.unbekannt > 0
+            ? ` ${netzOffen.unbekannt === 1 ? "Ein Netzbetreiber ist" : `${netzOffen.unbekannt} Netzbetreiber sind`} noch keinem Netzbereich zugeordnet.`
+            : "")}
         linkHref={`/eegs/${eegId}/settings/kostenvergleich`}
         linkLabel="Netzentgelte prüfen"
       />

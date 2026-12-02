@@ -38,12 +38,15 @@ Netzentgelte und EEG-Ermäßigungen ändern sich mit jeder neuen Verordnung, man
 
 Die API lädt die Datenquelle alle 6 Stunden (`NETZENTGELTE_URL`, leer = Standardadresse, `off` = aus) und behält bei einem Fehler den letzten guten Stand. **Übernommen wird nichts automatisch.** Jede EEG wählt unter Einstellungen › Kostenvergleich › „Netzentgelte aus der gemeinsamen Datenquelle“:
 
-- **Netzbereich** (Vorschlag aus der PLZ der EEG), **Netzebene** (Haushalte: 7) und **Tarifart** (automatisch: nicht leistungsgemessen, bei Netzebene 7 mit Übergangsregel, falls vorhanden).
+- **Netzbereich**: erkennt das Tool an der Zählpunktnummer. Die ersten 8 Zeichen (z. B. `AT002000`) nennen den Netzbetreiber, die Netzbetreiber-Liste der Datenquelle ordnet ihn einem Netzbereich zu. Kennt die Liste einen Netzbetreiber nicht, erscheint er unter „Netzbetreiber ohne Netzbereich“; ein Admin wählt den Netzbereich einmal (Vorschlag aus der PLZ der Zählpunkte), das gilt für alle EEGs der Organisation.
+- Je Netzbereich der EEG eine eigene **Netzebene** (Haushalte: 7) und **Tarifart** (automatisch: nicht leistungsgemessen, bei Netzebene 7 mit Übergangsregel, falls vorhanden).
+- Der **Hauptnetzbereich** (bei lokalen und regionalen EEGs der einzige) schreibt in die allgemeinen Referenzwerte. Hat eine BEG oder P2P-Gemeinschaft Zählpunkte in mehreren Netzbereichen, bekommt jeder weitere Netzbereich eigene Referenzwert-Zeilen („Gilt für: Netzbereich …“). Jedes Mitglied wird mit dem Netzbereich seiner Zählpunkte gerechnet; Reihenfolge: Zeile für den Netzbetreiber, dann für den Netzbereich, dann allgemein.
 - Die Ermäßigung ergibt sich aus Gemeinschaftstyp und ECType (EEG lokal bzw. regional; GEA und BEG ohne).
+- **Abgaben** kommen aus derselben Quelle: Elektrizitätsabgabe (Haushalt bei Netzebene 7 nicht leistungsgemessen, sonst „sonstige“), Erneuerbaren-Förderbeitrag (Arbeit + Netzverlust) und Förderpauschale samt Förderbeitrag je Zählpunkt. Ein Förderbeitrag je kW wird nur angezeigt.
 
 Gibt es neue Werte ab einem Stichtag, erscheint dort und auf dem EEG-Dashboard eine Meldung mit „bisher“ und „neu“ und dem Link zur Verordnung:
 
-- **Übernehmen** (nur in Kraft stehende Werte): schreibt Arbeitspreis, Netzverlust, Pauschale und Ermäßigung in die Referenzwerte ab dem Stichtag. Gibt es schon eine Zeile ab diesem Tag, ändern sich nur ihre Netzwerte; sonst entsteht eine neue Zeile mit den übrigen Werten (Lieferant, Abgaben, Einspeisung) der bis dahin gültigen Zeile. Wer wann übernommen hat, steht bei der Meldung.
+- **Übernehmen** (nur in Kraft stehende Werte): schreibt Arbeitspreis, Netzverlust, Pauschale, Ermäßigung und Abgaben in die Referenzwerte ab dem Stichtag. Gibt es schon eine Zeile ab diesem Tag, ändern sich nur ihre Netzwerte; sonst entsteht eine neue Zeile mit den übrigen Werten (Lieferant, Abgaben, Einspeisung) der bis dahin gültigen Zeile. Wer wann übernommen hat, steht bei der Meldung.
 - **Eigene Werte eintragen**: füllt das Formular „Referenzwerte von Hand“ mit den neuen Werten vor. Nach dem Speichern gilt die Meldung als erledigt. So lassen sich auch Entwürfe vorab verwenden.
 - **Später**: blendet die Meldung 7 Tage aus, höchstens bis zum Stichtag.
 
@@ -98,7 +101,8 @@ GET    /api/v1/eegs/{eegID}/kostenvergleich/econtrol-zugang         (Admin)
 PUT    /api/v1/eegs/{eegID}/kostenvergleich/econtrol-zugang         (Admin) {umgebung, benutzer, passwort}
 DELETE /api/v1/eegs/{eegID}/kostenvergleich/econtrol-zugang         (Admin)
 GET    /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte            (Vorschläge, Stand der Datenquelle)
-PUT    /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte/auswahl    (Admin) {netzbereich, netzebene, tarifart}
+PUT    /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte/auswahl    (Admin) {netzbereich, netzebene, tarifart, haupt}
+PUT    /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte/netzbetreiber (Admin) {kennung, netzbereich} – Netzbereich für einen unbekannten Netzbetreiber, gilt für die Organisation; leer = Zuordnung entfernen
 POST   /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte/aktualisieren (Admin, höchstens 1× je Minute)
 POST   /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte/{fingerprint}/uebernehmen (Admin, nur in Kraft)
 POST   /api/v1/eegs/{eegID}/kostenvergleich/netzentgelte/{fingerprint}/spaeter     (Admin)

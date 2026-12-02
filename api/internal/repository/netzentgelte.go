@@ -129,13 +129,120 @@ func (r *KostenvergleichRepository) SetNetzEntscheidung(ctx context.Context, eeg
 	return nil
 }
 
-// SetNetzWerte ersetzt nur die Netzwerte einer bestehenden Zeile (Übernahme aus der Datenquelle).
-func (r *KostenvergleichRepository) SetNetzWerte(ctx context.Context, id uuid.UUID, arbeit, verlust, fix float64, reduktion *float64, herkunft string) error {
+// NetzWerte sind die Werte, die „Übernehmen“ in eine bestehende Zeile schreibt.
+// Abgaben (nil) bleiben unverändert, wenn die Datenquelle für den Tag keinen Wert nennt.
+type NetzWerte struct {
+	Arbeit, Verlust, Fix float64
+	Reduktion            *float64
+	ElAbgabe             *float64
+	Foerderbeitrag       *float64
+	Foerderpauschale     *float64
+	Herkunft             string
+}
+
+// SetNetzWerte ersetzt nur Netzwerte und Abgaben einer bestehenden Zeile (Übernahme aus der Datenquelle).
+func (r *KostenvergleichRepository) SetNetzWerte(ctx context.Context, id uuid.UUID, w NetzWerte) error {
 	_, err := r.db.Exec(ctx, `UPDATE kostenvergleich_tarife SET netz_arbeit_ct_kwh = $2, netz_verlust_ct_kwh = $3,
-		netz_fix_eur_jahr = $4, netz_reduktion_pct = $5, netz_quelle = $6, updated_at = now() WHERE id = $1`,
-		id, arbeit, verlust, fix, reduktion, herkunft)
+		netz_fix_eur_jahr = $4, netz_reduktion_pct = $5, netz_quelle = $6,
+		elektrizitaetsabgabe_ct_kwh = COALESCE($7, elektrizitaetsabgabe_ct_kwh),
+		foerderbeitrag_ct_kwh = COALESCE($8, foerderbeitrag_ct_kwh),
+		foerderpauschale_eur_jahr = COALESCE($9, foerderpauschale_eur_jahr), updated_at = now() WHERE id = $1`,
+		id, w.Arbeit, w.Verlust, w.Fix, w.Reduktion, w.Herkunft, w.ElAbgabe, w.Foerderbeitrag, w.Foerderpauschale)
 	if err != nil {
 		return fmt.Errorf("set netz werte: %w", err)
+	}
+	return nil
+}
+
+// ListNetzAuswahlWeitere: Netzebene und Tarifart der weiteren Netzbereiche einer EEG.
+func (r *KostenvergleichRepository) ListNetzAuswahlWeitere(ctx context.Context, eegID uuid.UUID) (map[string]netzentgelte.Auswahl, error) {
+	rows, err := r.db.Query(ctx, `SELECT netzbereich, netzebene, tarifart FROM kostenvergleich_netz_auswahl WHERE eeg_id = $1`, eegID)
+	if err != nil {
+		return nil, fmt.Errorf("list netz auswahl: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]netzentgelte.Auswahl{}
+	for rows.Next() {
+		var a netzentgelte.Auswahl
+		if err := rows.Scan(&a.Netzbereich, &a.Netzebene, &a.Tarifart); err != nil {
+			return nil, err
+		}
+		out[a.Netzbereich] = a
+	}
+	return out, rows.Err()
+}
+
+// SetNetzAuswahlWeitere speichert Netzebene und Tarifart eines weiteren Netzbereichs.
+func (r *KostenvergleichRepository) SetNetzAuswahlWeitere(ctx context.Context, eegID uuid.UUID, a netzentgelte.Auswahl) error {
+	_, err := r.db.Exec(ctx, `INSERT INTO kostenvergleich_netz_auswahl (eeg_id, netzbereich, netzebene, tarifart)
+		VALUES ($1, $2, $3, $4) ON CONFLICT (eeg_id, netzbereich) DO UPDATE SET netzebene = EXCLUDED.netzebene, tarifart = EXCLUDED.tarifart`,
+		eegID, a.Netzbereich, a.Netzebene, a.Tarifart)
+	if err != nil {
+		return fmt.Errorf("set netz auswahl: %w", err)
+	}
+	return nil
+}
+
+// EEGNetzbetreiber: Netzbetreiber-Kennungen (Zählpunktnummer Stellen 1–8) der aktiven
+// Zählpunkte einer EEG mit Anzahl und der häufigsten PLZ (Zählpunkt, sonst Mitglied).
+type EEGNetzbetreiber struct {
+	Kennung string
+	Anzahl  int
+	PLZ     string
+}
+
+func (r *KostenvergleichRepository) ListEEGNetzbetreiber(ctx context.Context, eegID uuid.UUID) ([]EEGNetzbetreiber, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT upper(left(mp.zaehlpunkt, 8)) AS nb, count(*)::int,
+		       COALESCE(mode() WITHIN GROUP (ORDER BY COALESCE(NULLIF(mp.plz, ''), m.plz, '')), '')
+		  FROM meter_points mp JOIN members m ON m.id = mp.member_id
+		 WHERE m.eeg_id = $1 AND mp.abgemeldet_am IS NULL AND upper(left(mp.zaehlpunkt, 8)) ~ '^AT[0-9]{6}$'
+		 GROUP BY 1 ORDER BY 2 DESC, 1`, eegID)
+	if err != nil {
+		return nil, fmt.Errorf("eeg netzbetreiber: %w", err)
+	}
+	defer rows.Close()
+	out := []EEGNetzbetreiber{}
+	for rows.Next() {
+		var n EEGNetzbetreiber
+		if err := rows.Scan(&n.Kennung, &n.Anzahl, &n.PLZ); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// NetzbetreiberZuordnung: von der Organisation festgelegte Netzbereiche je Kennung.
+func (r *KostenvergleichRepository) NetzbetreiberZuordnung(ctx context.Context, orgID uuid.UUID) (map[string]string, error) {
+	rows, err := r.db.Query(ctx, `SELECT netzbetreiber, netzbereich FROM netzbetreiber_netzbereich WHERE organization_id = $1`, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("netzbetreiber zuordnung: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, b string
+		if err := rows.Scan(&k, &b); err != nil {
+			return nil, err
+		}
+		out[k] = b
+	}
+	return out, rows.Err()
+}
+
+// SetNetzbetreiberZuordnung legt den Netzbereich einer Kennung fest ("" = Zuordnung entfernen).
+func (r *KostenvergleichRepository) SetNetzbetreiberZuordnung(ctx context.Context, orgID uuid.UUID, kennung, netzbereich string, userID *uuid.UUID) error {
+	var err error
+	if netzbereich == "" {
+		_, err = r.db.Exec(ctx, `DELETE FROM netzbetreiber_netzbereich WHERE organization_id = $1 AND netzbetreiber = $2`, orgID, kennung)
+	} else {
+		_, err = r.db.Exec(ctx, `INSERT INTO netzbetreiber_netzbereich (organization_id, netzbetreiber, netzbereich, user_id)
+			VALUES ($1, $2, $3, $4) ON CONFLICT (organization_id, netzbetreiber) DO UPDATE
+			SET netzbereich = EXCLUDED.netzbereich, user_id = EXCLUDED.user_id, am = now()`, orgID, kennung, netzbereich, userID)
+	}
+	if err != nil {
+		return fmt.Errorf("set netzbetreiber zuordnung: %w", err)
 	}
 	return nil
 }

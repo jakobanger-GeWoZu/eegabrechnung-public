@@ -43,12 +43,21 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 		defer mu.Unlock()
 		switch r.URL.Path {
 		case "/v1/index.json":
-			w.Write([]byte(`{"version":"` + version + `","dateien":{},"offene_verordnungen":[]}`))
+			w.Write([]byte(`{"version":"` + version + `","dateien":{"netzbetreiber":"v1/netzbetreiber.json","abgaben":"v1/abgaben.json"},"offene_verordnungen":[]}`))
+		case "/v1/netzbetreiber.json":
+			w.Write([]byte(`{"eintraege":[{"id":"AT002000","name":"Netz NÖ","netzbereich":"niederoesterreich"}]}`))
+		case "/v1/abgaben.json":
+			w.Write([]byte(`{"eintraege":[
+				{"id":"ea-2026","art":"elektrizitaetsabgabe","wert":0.1,"einheit":"ct_kwh","variante":"haushalt","gueltig_ab":"2026-01-01","gueltig_bis":"2026-12-31","status":"in_kraft","quelle":{"titel":"EAG","fundstelle":"§ 7","url":"https://example.org/ea"}},
+				{"id":"fb-2026","art":"foerderbeitrag_arbeit","wert":0.583,"einheit":"ct_kwh","netzebene":7,"messart":"nicht_leistungsgemessen","gueltig_ab":"2026-01-01","gueltig_bis":"2026-12-31","status":"in_kraft","quelle":{"titel":"EFB","fundstelle":"§ 1","url":"https://example.org/fb"}},
+				{"id":"fp-2025","art":"foerderpauschale","wert":19.02,"einheit":"eur_zaehlpunkt_jahr","netzebene":7,"gueltig_ab":"2025-01-01","gueltig_bis":"2027-12-31","status":"in_kraft","quelle":{"titel":"EFP","fundstelle":"§ 1","url":"https://example.org/fp"}}]}`))
 		case "/v1/netzentgelte.json":
 			w.Write([]byte(`{"eintraege":[
 				{"id":"noe-2026","netzbereich":"niederoesterreich","netzebene":7,"messart":"nicht_leistungsgemessen","gueltig_ab":"2026-01-01","gueltig_bis":"2026-12-31",
 				 "status":"in_kraft","arbeitspreis_ct_kwh":8.1,"netzverlust_ct_kwh":0.3,"pauschale_eur_jahr":40,
-				 "quelle":{"titel":"SNE-V","bgbl":"BGBl. II Nr. 1/2026","fundstelle":"§ 5","url":"https://example.org/a.pdf"}},` + ne2027 + `]}`))
+				 "quelle":{"titel":"SNE-V","bgbl":"BGBl. II Nr. 1/2026","fundstelle":"§ 5","url":"https://example.org/a.pdf"}},
+				{"id":"wien-2026","netzbereich":"wien","netzebene":7,"messart":"nicht_leistungsgemessen","gueltig_ab":"2026-01-01","status":"in_kraft",
+				 "arbeitspreis_ct_kwh":6.98,"netzverlust_ct_kwh":0.4,"pauschale_eur_jahr":50,"quelle":{"titel":"SNE-V","fundstelle":"§ 5","url":"https://example.org/a.pdf"}},` + ne2027 + `]}`))
 		case "/v1/eeg-reduktionen.json":
 			w.Write([]byte(`{"eintraege":[
 				{"id":"reg-2024","gemeinschaft":"regional","netzebenen":[6,7],"reduktion_pct":28,"gilt_fuer":["netznutzung_arbeitspreis"],"gueltig_ab":"2024-01-01","gueltig_bis":"2026-12-31","status":"in_kraft",
@@ -96,6 +105,7 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 	r := chi.NewRouter()
 	r.Get("/eegs/{eegID}/kostenvergleich/netzentgelte", h.GetNetzentgelte)
 	r.Put("/eegs/{eegID}/kostenvergleich/netzentgelte/auswahl", h.PutNetzAuswahl)
+	r.Put("/eegs/{eegID}/kostenvergleich/netzentgelte/netzbetreiber", h.PutNetzbetreiberZuordnung)
 	r.Post("/eegs/{eegID}/kostenvergleich/netzentgelte/{fingerprint}/uebernehmen", h.PostNetzUebernehmen)
 	r.Post("/eegs/{eegID}/kostenvergleich/netzentgelte/{fingerprint}/spaeter", h.PostNetzSpaeter)
 	r.Post("/eegs/{eegID}/kostenvergleich/tarife", h.PostTarif)
@@ -122,16 +132,27 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 		}
 		return a
 	}
-	paket := func(a kvNetzAntwort, ab string) kvNetzPaket {
+	bereich := func(a kvNetzAntwort, b string) kvNetzBereich {
 		t.Helper()
-		for _, p := range a.Pakete {
+		for _, x := range a.Bereiche {
+			if x.Netzbereich == b {
+				return x
+			}
+		}
+		t.Fatalf("kein Netzbereich %s: %+v", b, a.Bereiche)
+		return kvNetzBereich{}
+	}
+	paketIn := func(a kvNetzAntwort, b, ab string) kvNetzPaket {
+		t.Helper()
+		for _, p := range bereich(a, b).Pakete {
 			if p.GueltigAb == ab {
 				return p
 			}
 		}
-		t.Fatalf("kein Paket ab %s: %+v", ab, a.Pakete)
+		t.Fatalf("kein Paket %s ab %s: %+v", b, ab, a.Bereiche)
 		return kvNetzPaket{}
 	}
+	paket := func(a kvNetzAntwort, ab string) kvNetzPaket { t.Helper(); return paketIn(a, "niederoesterreich", ab) }
 
 	// Zugriff.
 	for name, c := range map[string]struct {
@@ -153,18 +174,14 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 
 	// Ohne Auswahl: nur Vorschlag aus der PLZ, keine Pakete.
 	a := lese(asAdmin("GET", "/netzentgelte", ""))
-	if a.Vorschlag != "niederoesterreich" || len(a.Pakete) != 0 || a.Quelle.Version != "v1" || a.Gemeinschaft != "regional" {
+	if a.Vorschlag != "niederoesterreich" || len(a.Bereiche) != 0 || a.Quelle.Version != "v1" || a.Gemeinschaft != "regional" {
 		t.Fatalf("ohne Auswahl: %+v", a)
 	}
 
 	a = lese(asAdmin("PUT", "/netzentgelte/auswahl", `{"netzbereich":"niederoesterreich","netzebene":7,"tarifart":""}`))
-	if a.Wirksam.Tarifart != "nicht_leistungsgemessen" || len(a.Pakete) != 3 || a.OffenAnzahl != 3 {
-		t.Fatalf("nach Auswahl: offen=%d %+v", a.OffenAnzahl, a.Pakete)
-	}
-	// Werte ab 2026 decken den Zeitraum 2024–2025 nicht ab: 2024 bleibt angeboten
-	// (Kostenvergleich für vergangene Jahre).
-	if p := paket(a, "2024-01-01"); p.Zustand != "offen" {
-		t.Errorf("2024 muss offen sein (EEG hat erst Werte ab 2026): %s", p.Zustand)
+	if len(a.Bereiche) != 1 || !a.Bereiche[0].Haupt || a.Bereiche[0].Wirksam.Tarifart != "nicht_leistungsgemessen" ||
+		len(a.Bereiche[0].Pakete) != 2 || a.OffenAnzahl != 2 {
+		t.Fatalf("nach Auswahl: offen=%d %+v", a.OffenAnzahl, a.Bereiche)
 	}
 	p26, p27 := paket(a, "2026-01-01"), paket(a, "2027-01-01")
 	if p26.Zustand != "offen" || p26.Bisher == nil || p26.Bisher.NetzArbeitCtKwh != 9 || p26.Bisher.ReduktionPct != 28 {
@@ -188,11 +205,13 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 		tarife[0].Quelle != "manuell" || tarife[0].NetzReduktionPct == nil || *tarife[0].NetzReduktionPct != 28 || tarife[0].NetzQuelle != "netzentgelte-at v1" {
 		t.Fatalf("Zeile 2026 nach Übernehmen: %+v", tarife)
 	}
+	if tt := tarife[0].Tarif; tt.ElAbgabeCtKwh != 0.1 || tt.FoerderbeitragCtKwh != 0.583 || tt.FoerderpauschaleEur != 19.02 {
+		t.Fatalf("Abgaben 2026 nach Übernehmen: %+v", tt)
+	}
 
 	// Später: 2027 ausgeblendet.
 	a = lese(asAdmin("POST", "/netzentgelte/"+p27.Fingerprint+"/spaeter", ""))
-	// (2024 bleibt in allen folgenden Schritten offen, daher je eine Meldung mehr.)
-	if p := paket(a, "2027-01-01"); p.Zustand != "spaeter" || a.OffenAnzahl != 1 {
+	if p := paket(a, "2027-01-01"); p.Zustand != "spaeter" || a.OffenAnzahl != 0 {
 		t.Errorf("2027 nach Später: %s, offen %d", p.Zustand, a.OffenAnzahl)
 	}
 	// Eigene Werte aus der Vorlage: Formular speichert mit Fingerprint.
@@ -217,11 +236,11 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 	}
 	a = lese(asAdmin("GET", "/netzentgelte", ""))
 	p27b := paket(a, "2027-01-01")
-	if p27b.Fingerprint == p27.Fingerprint || p27b.Zustand != "offen" || p27b.Status != "in_kraft" || a.OffenAnzahl != 2 {
+	if p27b.Fingerprint == p27.Fingerprint || p27b.Zustand != "offen" || p27b.Status != "in_kraft" || a.OffenAnzahl != 1 {
 		t.Fatalf("2027 kundgemacht: %+v offen %d", p27b, a.OffenAnzahl)
 	}
 	a = lese(asAdmin("POST", "/netzentgelte/"+p27b.Fingerprint+"/uebernehmen", ""))
-	if a.OffenAnzahl != 1 {
+	if a.OffenAnzahl != 0 {
 		t.Errorf("offen nach Übernehmen: %d", a.OffenAnzahl)
 	}
 	tarife, _ = kvRepo.ListTarife(ctx, eegA)
@@ -230,13 +249,78 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 		t.Fatalf("Zeile 2027 nach Übernehmen: %+v", tarife[0])
 	}
 
+	// Weitere Netzbereiche aus den Zählpunkten (z. B. BEG über mehrere Netzbetreiber).
+	memberA := uuid.New()
+	exec(`INSERT INTO members (id, eeg_id, mitglieds_nr, name1, email) VALUES ($1,$2,'1','A','a@example.invalid')`, memberA, eegA)
+	exec(`INSERT INTO meter_points (member_id, eeg_id, zaehlpunkt, energierichtung, plz) VALUES
+		($1,$2,'AT0020000000000000000000000000001','CONSUMPTION','2700'), ($1,$2,'AT0090000000000000000000000000002','CONSUMPTION','1010')`, memberA, eegA)
+	a = lese(asAdmin("GET", "/netzentgelte", ""))
+	if len(a.Bereiche) != 1 || len(a.Unbekannt) != 1 || a.Unbekannt[0].Kennung != "AT009000" || a.Unbekannt[0].Vorschlag != "wien" ||
+		bereich(a, "niederoesterreich").Zaehlpunkte != 1 || bereich(a, "niederoesterreich").Netzbetreiber[0].Name != "Netz NÖ" {
+		t.Fatalf("Zählpunkte: %+v unbekannt %+v", a.Bereiche, a.Unbekannt)
+	}
+	for name, c := range map[string]struct {
+		rec  *httptest.ResponseRecorder
+		want int
+	}{
+		"fremde org zuordnen":   {call("PUT", base+"/netzentgelte/netzbetreiber", `{"kennung":"AT009000","netzbereich":"wien"}`, adminB, orgB, "admin"), 404},
+		"user zuordnen":         {call("PUT", base+"/netzentgelte/netzbetreiber", `{"kennung":"AT009000","netzbereich":"wien"}`, user, orgA, "user"), 403},
+		"kennung ungültig":      {asAdmin("PUT", "/netzentgelte/netzbetreiber", `{"kennung":"AT9","netzbereich":"wien"}`), 400},
+		"netzbereich unbekannt": {asAdmin("PUT", "/netzentgelte/netzbetreiber", `{"kennung":"AT009000","netzbereich":"mars"}`), 400},
+	} {
+		if c.rec.Code != c.want {
+			t.Errorf("%s: got %d, want %d (%s)", name, c.rec.Code, c.want, c.rec.Body.String())
+		}
+	}
+	a = lese(asAdmin("PUT", "/netzentgelte/netzbetreiber", `{"kennung":"at009000","netzbereich":"wien"}`))
+	wien := bereich(a, "wien")
+	if wien.Haupt || wien.Zeilen != "wien" || len(a.Unbekannt) != 0 || len(wien.Pakete) != 2 || wien.OffenAnzahl != 2 || !wien.Netzbetreiber[0].Eigene {
+		t.Fatalf("Wien nach Zuordnung: %+v", wien)
+	}
+	// Übernehmen für Wien: eigene Zeile, übrige Werte aus der allgemeinen Zeile; NÖ bleibt unberührt.
+	a = lese(asAdmin("POST", "/netzentgelte/"+wien.Pakete[0].Fingerprint+"/uebernehmen", ""))
+	if bereich(a, "wien").OffenAnzahl != 1 || bereich(a, "niederoesterreich").OffenAnzahl != 0 {
+		t.Errorf("nach Übernehmen Wien: %+v", a.Bereiche)
+	}
+	tarife, _ = kvRepo.ListTarife(ctx, eegA)
+	var zw *repository.KVTarifZeile
+	for i := range tarife {
+		if tarife[i].Netzbereich == "wien" {
+			zw = &tarife[i]
+		}
+	}
+	if zw == nil || zw.GueltigAb != "2026-01-01" || zw.Tarif.NetzArbeitCtKwh != 6.98 || zw.Tarif.LieferantCtKwh != 20 || zw.Quelle != "netzentgelte" || *zw.NetzReduktionPct != 28 {
+		t.Fatalf("Zeile Wien: %+v", zw)
+	}
+	// Mitglieder: Zählpunkt in Wien → Zeile Wien, in NÖ → allgemeine Zeile.
+	bw, unb := h.mitgliedNetzbereiche(ctx, orgA, []string{"AT009000"})
+	if len(bw) != 1 || bw[0] != "wien" || len(unb) != 0 {
+		t.Fatalf("Netzbereiche Wien: %v %v", bw, unb)
+	}
+	if z := tarifFuerMonat(tarife, []string{"AT009000"}, bw, "2026-06-01"); z == nil || z.Netzbereich != "wien" {
+		t.Errorf("Mitglied Wien rechnet mit %+v", z)
+	}
+	bn, _ := h.mitgliedNetzbereiche(ctx, orgA, []string{"AT002000"})
+	if z := tarifFuerMonat(tarife, []string{"AT002000"}, bn, "2026-06-01"); z == nil || z.Netzbereich != "" || z.Tarif.NetzArbeitCtKwh != 8.1 {
+		t.Errorf("Mitglied NÖ rechnet mit %+v", z)
+	}
+	// Die Zuordnung gilt nur für die eigene Organisation.
+	if _, unbB := h.mitgliedNetzbereiche(ctx, orgB, []string{"AT009000"}); len(unbB) != 1 {
+		t.Errorf("Organisation B sieht Zuordnung von A: %v", unbB)
+	}
+	// Auswahl für einen weiteren Netzbereich ändert den Hauptnetzbereich nicht.
+	a = lese(asAdmin("PUT", "/netzentgelte/auswahl", `{"netzbereich":"wien","netzebene":6,"tarifart":"","haupt":false}`))
+	if bereich(a, "wien").Auswahl.Netzebene != 6 || a.Auswahl.Netzbereich != "niederoesterreich" || !bereich(a, "niederoesterreich").Haupt {
+		t.Errorf("Auswahl Wien: %+v", a.Bereiche)
+	}
+
 	// Abruffehler: letzter guter Stand bleibt, Fehler wird angezeigt.
 	h.SetNetzentgelteQuelle(srv.URL+"/fehlt", srv.Client())
 	if err := h.AktualisiereNetzentgelte(ctx); err == nil {
 		t.Fatal("Fehler erwartet")
 	}
 	a = lese(asAdmin("GET", "/netzentgelte", ""))
-	if a.Quelle.Version != "v2" || a.Quelle.Fehler == "" || len(a.Pakete) == 0 {
+	if a.Quelle.Version != "v2" || a.Quelle.Fehler == "" || len(a.Bereiche) == 0 || len(a.Bereiche[0].Pakete) == 0 {
 		t.Errorf("nach Abruffehler: %+v", a.Quelle)
 	}
 }

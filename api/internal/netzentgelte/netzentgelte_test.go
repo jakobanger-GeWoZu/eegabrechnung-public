@@ -35,17 +35,14 @@ func testStand() Stand {
 
 func TestPaketeJeStichtag(t *testing.T) {
 	st := testStand()
-	// Tarifart mit Übergangsregel 2027 setzt den Tarif 2026 ohne Variante fort.
+	// Tarifart mit Übergangsregel 2027 setzt den Tarif 2026 ohne Variante fort. Die
+	// Ermäßigung ab 2024 allein ergibt keinen Vorschlag (vor dem ersten Netzentgelt).
 	p := Pakete(st, Auswahl{Netzbereich: "niederoesterreich", Netzebene: 7, Tarifart: "nicht_leistungsgemessen|uebergang"}, "lokal")
-	if len(p) != 3 {
-		t.Fatalf("want 3 Pakete (2024 Reduktion, 2026, 2027), got %d: %+v", len(p), p)
+	if len(p) != 2 {
+		t.Fatalf("want 2 Pakete (2026, 2027), got %d: %+v", len(p), p)
 	}
-	if *p[1].NetzArbeitCtKwh != 8.1 || *p[1].ReduktionPct != 57 {
-		t.Errorf("Paket 2026 falsch: %+v", p[1])
-	}
-	p = []Paket{p[0], p[2]}
-	if p[0].GueltigAb != "2024-01-01" || p[0].NetzArbeitCtKwh != nil || *p[0].ReduktionPct != 57 || p[0].Status != "in_kraft" {
-		t.Errorf("Paket 2024 falsch: %+v", p[0])
+	if p[0].GueltigAb != "2026-01-01" || *p[0].NetzArbeitCtKwh != 8.1 || *p[0].ReduktionPct != 57 || p[0].Status != "in_kraft" {
+		t.Errorf("Paket 2026 falsch: %+v", p[0])
 	}
 	q := p[1]
 	if q.GueltigAb != "2027-01-01" || *q.NetzArbeitCtKwh != 7.53 || *q.PauschaleEurJahr != 82.8 || *q.ReduktionPct != 49 || q.Status != "entwurf" {
@@ -57,7 +54,7 @@ func TestPaketeJeStichtag(t *testing.T) {
 
 	// Gleiche Auswahl, regionale Gemeinschaft: anderer Prozentsatz, anderer Fingerprint.
 	r := Pakete(st, Auswahl{Netzbereich: "niederoesterreich", Netzebene: 7, Tarifart: "nicht_leistungsgemessen|uebergang"}, "regional")
-	if len(r) != 2 || *r[1].ReduktionPct != 22 || r[1].Fingerprint == q.Fingerprint {
+	if len(r) != 2 || r[0].ReduktionPct != nil || *r[1].ReduktionPct != 22 || r[1].Fingerprint == q.Fingerprint {
 		t.Errorf("regional falsch: %+v", r)
 	}
 	// Ohne Gemeinschaft (BEG): nur Netzentgelt.
@@ -70,16 +67,16 @@ func TestPaketeJeStichtag(t *testing.T) {
 func TestInKraftVerdraengtEntwurf(t *testing.T) {
 	st := testStand()
 	a := Auswahl{Netzbereich: "niederoesterreich", Netzebene: 7, Tarifart: "nicht_leistungsgemessen|uebergang"}
-	vorher := Pakete(st, a, "lokal")[2].Fingerprint
+	vorher := Pakete(st, a, "lokal")[1].Fingerprint
 	k := st.Netzentgelte[1]
 	k.ID, k.Status, k.ArbeitspreisCtKwh = "noe-ne7-2027", "in_kraft", f(7.6)
 	k.Quelle.BGBl = "BGBl. II Nr. 1/2027"
 	st.Netzentgelte = append(st.Netzentgelte, k)
 	p := Pakete(st, a, "lokal")
-	if len(p) != 3 || *p[2].NetzArbeitCtKwh != 7.6 || p[2].Fingerprint == vorher {
+	if len(p) != 2 || *p[1].NetzArbeitCtKwh != 7.6 || p[1].Fingerprint == vorher {
 		t.Fatalf("kundgemachter Wert muss den Entwurf ersetzen und neu gemeldet werden: %+v", p)
 	}
-	if p[2].Status != "entwurf" { // Reduktion ist noch Entwurf
+	if p[1].Status != "entwurf" { // Reduktion ist noch Entwurf
 		t.Errorf("Status muss Entwurf bleiben, solange ein Teil Entwurf ist: %s", p[1].Status)
 	}
 }
@@ -154,8 +151,10 @@ func TestVarianteSchreibweiseDesPCStands(t *testing.T) {
 // (Fehler vorher: der ältere Wert in Kraft verdrängte ihn auch für 2027).
 func TestOffenerAlterWertVerdraengtSpaeterenEntwurfNicht(t *testing.T) {
 	st := Stand{
-		Netzentgelte: []Netzentgelt{{ID: "n27", Netzbereich: "noe", Netzebene: 7, Messart: "nicht_leistungsgemessen",
-			ArbeitspreisCtKwh: f(8.4), GueltigAb: "2027-01-01", Status: "entwurf"}},
+		Netzentgelte: []Netzentgelt{
+			{ID: "n26", Netzbereich: "noe", Netzebene: 7, Messart: "nicht_leistungsgemessen", ArbeitspreisCtKwh: f(8.8), GueltigAb: "2026-04-01", Status: "in_kraft"},
+			{ID: "n27", Netzbereich: "noe", Netzebene: 7, Messart: "nicht_leistungsgemessen", ArbeitspreisCtKwh: f(8.4), GueltigAb: "2027-01-01", Status: "entwurf"},
+		},
 		Reduktionen: []Reduktion{
 			{ID: "r26", Gemeinschaft: "lokal", Netzebenen: []int{6, 7}, ReduktionPct: 57, GueltigAb: "2026-04-01", Status: "in_kraft"},
 			{ID: "r27", Gemeinschaft: "lokal", Netzebenen: []int{6, 7}, ReduktionPct: 49, GueltigAb: "2027-01-01", Status: "entwurf"},

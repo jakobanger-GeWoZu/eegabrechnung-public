@@ -1,7 +1,8 @@
 "use client";
 
-// Netzentgelte aus der gemeinsamen Datenquelle „netzentgelte-at“ (API: handler/kostenvergleich_netzentgelte.go).
+// Netzentgelte und Abgaben aus der gemeinsamen Datenquelle „netzentgelte-at“ (API: handler/kostenvergleich_netzentgelte.go).
 // Neue Werte werden nur gemeldet: die EEG übernimmt sie, trägt eigene Werte ein oder verschiebt die Meldung.
+// Je Netzbereich der EEG (aus der Netzbetreiber-Kennung der Zählpunktnummern) eine eigene Auswahl und eigene Meldungen.
 
 import { useCallback, useEffect, useState } from "react";
 import type { KVTarif } from "@/lib/kostenvergleich";
@@ -12,26 +13,38 @@ export interface NetzPaket {
   fingerprint: string; gueltig_ab: string; status: "in_kraft" | "entwurf";
   netz_arbeit_ct_kwh: number | null; netz_verlust_ct_kwh: number | null; pauschale_eur_jahr: number | null;
   leistungspreis_ct_kw: number | null; leistungspreis_zeitraum?: string; netz_reduktion_pct: number | null;
+  elektrizitaetsabgabe_ct_kwh: number | null; foerderbeitrag_ct_kwh: number | null; foerderpauschale_eur_jahr: number | null;
   quellen: Quelle[]; anmerkungen: string[];
   zustand: "offen" | "spaeter" | "uebernommen" | "eigene" | "abgedeckt";
   entscheidung?: { entscheidung: string; spaeter_bis?: string; von: string; am: string };
-  bisher: { gueltig_ab?: string; netz_arbeit_ct_kwh: number; netz_verlust_ct_kwh: number; netz_fix_eur_jahr: number; netz_reduktion_pct: number } | null;
+  bisher: {
+    gueltig_ab?: string; netzbereich: string; netz_arbeit_ct_kwh: number; netz_verlust_ct_kwh: number; netz_fix_eur_jahr: number; netz_reduktion_pct: number;
+    elektrizitaetsabgabe_ct_kwh: number; foerderbeitrag_ct_kwh: number; foerderpauschale_eur_jahr: number;
+  } | null;
   vorlage: KVTarif; vorlage_netz_reduktion_pct: number | null; vorlage_lieferant_name: string; vorlage_produkt_name: string;
   hinweise: string[];
 }
 interface Option { wert: string; label: string }
+interface Auswahl { netzbereich: string; netzebene: number; tarifart: string }
+interface Bereich {
+  netzbereich: string; label: string; haupt: boolean; zeilen_netzbereich: string;
+  auswahl: Auswahl; wirksam: Auswahl; netzebenen: number[]; tarifarten: Option[];
+  netzbetreiber: { kennung: string; name: string; zaehlpunkte: number; eigene_zuordnung: boolean }[];
+  zaehlpunkte: number; pakete: NetzPaket[]; offen_anzahl: number;
+}
 interface Antwort {
   quelle: {
     aktiv: boolean; url: string; version: string; geladen_am?: string; versucht_am?: string; fehler: string;
     zuletzt_geprueft?: string; letzte_aenderung?: string; hinweis: string;
     offene_verordnungen: { bgbl: string; titel: string; datum: string; url: string }[];
   };
-  auswahl: { netzbereich: string; netzebene: number; tarifart: string };
-  wirksam: { netzbereich: string; netzebene: number; tarifart: string };
-  vorschlag_netzbereich: string; gemeinschaft: string;
-  netzbereiche: Option[]; netzebenen: number[]; tarifarten: Option[];
-  pakete: NetzPaket[]; offen_anzahl: number;
+  auswahl: Auswahl; vorschlag_netzbereich: string; gemeinschaft: string;
+  netzbereiche: Option[]; bereiche: Bereich[];
+  unbekannte_netzbetreiber: { kennung: string; zaehlpunkte: number; vorschlag: string }[];
+  offen_anzahl: number;
 }
+/** Ziel für „Eigene Werte eintragen“: Netzbereich der Referenzwert-Zeile ('' = allgemein) und sein Name. */
+export interface EigeneZiel { netzbereich: string; label: string }
 
 async function api(path: string, init?: RequestInit) {
   const res = await fetch(path, { cache: "no-store", ...init, headers: { "Content-Type": "application/json", ...(init?.headers || {}) } });
@@ -49,17 +62,19 @@ const ZUSTAND: Record<NetzPaket["zustand"], string> = {
 };
 const GEMEINSCHAFT: Record<string, string> = { lokal: "EEG lokal", regional: "EEG regional" };
 
-export default function NetzentgelteHinweis({ eegId, isAdmin, neuLaden, onGeaendert, onEigeneWerte }: {
+export default function NetzentgelteHinweis({ eegId, isAdmin, neuLaden, onGeaendert, onEigeneWerte, onNetzbereiche }: {
   eegId: string; isAdmin: boolean; neuLaden: number;
   onGeaendert: () => void;
-  onEigeneWerte: (p: NetzPaket) => void;
+  onEigeneWerte: (p: NetzPaket, ziel: EigeneZiel) => void;
+  onNetzbereiche?: (o: Option[]) => void;
 }) {
   const base = `/api/eegs/${eegId}/kostenvergleich/netzentgelte`;
   const [d, setD] = useState<Antwort | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [bereich, setBereich] = useState(""); const [ebene, setEbene] = useState(7); const [art, setArt] = useState("");
-  const [alleZeigen, setAlleZeigen] = useState(false);
+  // Hauptnetzbereich, solange es noch keine Zählpunkte gibt.
+  const [bereich, setBereich] = useState("");
+  const [zuordnung, setZuordnung] = useState<Record<string, string>>({});
 
   const laden = useCallback(async () => {
     try { setD(await api(base)); } catch (e) { setErr((e as Error).message); }
@@ -68,31 +83,33 @@ export default function NetzentgelteHinweis({ eegId, isAdmin, neuLaden, onGeaend
   useEffect(() => {
     if (!d) return;
     setBereich(d.auswahl.netzbereich || d.vorschlag_netzbereich || "");
-    setEbene(d.auswahl.netzebene || 7);
-    setArt(d.auswahl.tarifart);
-  }, [d]);
+    setZuordnung(Object.fromEntries(d.unbekannte_netzbetreiber.map((u) => [u.kennung, u.vorschlag])));
+    onNetzbereiche?.(d.netzbereiche);
+  }, [d, onNetzbereiche]);
 
   async function aktion(fn: () => Promise<Antwort>, geaendert = false) {
     setErr(null); setBusy(true);
     try { setD(await fn()); if (geaendert) onGeaendert(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
-  const auswahlSpeichern = () => aktion(() => api(`${base}/auswahl`, { method: "PUT", body: JSON.stringify({ netzbereich: bereich, netzebene: ebene, tarifart: art }) }));
+  const auswahlSpeichern = (a: Auswahl, haupt: boolean) =>
+    aktion(() => api(`${base}/auswahl`, { method: "PUT", body: JSON.stringify({ ...a, haupt }) }));
+  const zuordnen = (kennung: string, netzbereich: string) =>
+    aktion(() => api(`${base}/netzbetreiber`, { method: "PUT", body: JSON.stringify({ kennung, netzbereich }) }), true);
   const uebernehmen = (p: NetzPaket) => aktion(() => api(`${base}/${p.fingerprint}/uebernehmen`, { method: "POST" }), true);
   const spaeter = (p: NetzPaket) => aktion(() => api(`${base}/${p.fingerprint}/spaeter`, { method: "POST" }));
   const aktualisieren = () => aktion(() => api(`${base}/aktualisieren`, { method: "POST" }));
 
   if (!d) return err ? <p className="text-sm text-red-600">{err}</p> : null;
   const q = d.quelle;
-  const offen = d.pakete.filter((p) => p.zustand === "offen");
-  const uebrige = d.pakete.filter((p) => p.zustand !== "offen").slice().reverse();
   const card = "rounded-xl border border-slate-200 bg-white p-6";
-  const auswahlGeaendert = bereich !== d.auswahl.netzbereich || ebene !== d.auswahl.netzebene || art !== d.auswahl.tarifart;
+  const mehrere = d.bereiche.length > 1;
 
   return (
     <section className={card}>
-      <h2 className="text-base font-semibold text-slate-900">Netzentgelte aus der gemeinsamen Datenquelle</h2>
+      <h2 className="text-base font-semibold text-slate-900">Netzentgelte und Abgaben aus der gemeinsamen Datenquelle</h2>
       <p className="mt-1 text-xs text-slate-500">
         Werte aus den Verordnungen, mit „gültig ab“ und Quelle. Neue Werte werden hier gemeldet und erst übernommen, wenn die EEG das bestätigt.
+        Den Netzbereich erkennt das Tool an der Zählpunktnummer (Netzbetreiber).
       </p>
 
       {!q.aktiv && <p className="mt-3 text-sm text-slate-600">Am Server abgeschaltet (NETZENTGELTE_URL=off). Werte unten von Hand eintragen.</p>}
@@ -114,46 +131,141 @@ export default function NetzentgelteHinweis({ eegId, isAdmin, neuLaden, onGeaend
         </div>
       )}
 
-      {offen.map((p) => <PaketKarte key={p.fingerprint} p={p} isAdmin={isAdmin} busy={busy}
-        onUebernehmen={() => uebernehmen(p)} onSpaeter={() => spaeter(p)} onEigene={() => onEigeneWerte(p)} gemeinschaft={d.gemeinschaft} />)}
-      {err && <p className="mt-3 text-sm text-red-600">{err}</p>}
+      {d.unbekannte_netzbetreiber.length > 0 && (
+        <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3">
+          <p className="text-sm font-semibold text-slate-900">Netzbetreiber ohne Netzbereich</p>
+          <p className="text-xs text-slate-600">
+            Diese Netzbetreiber kennt die Datenquelle noch nicht. Bitte einmal den Netzbereich wählen, das gilt dann für alle EEGs der Organisation.
+            Bis dahin rechnen ihre Zählpunkte mit den allgemeinen Referenzwerten.
+          </p>
+          <div className="mt-2 space-y-2">
+            {d.unbekannte_netzbetreiber.map((u) => (
+              <div key={u.kennung} className="flex flex-wrap items-end gap-2 text-sm">
+                <span className="min-w-[12rem] font-mono">{u.kennung} <span className="font-sans text-slate-500">({u.zaehlpunkte} Zählpunkt{u.zaehlpunkte === 1 ? "" : "e"})</span></span>
+                <select className="rounded border border-slate-300 px-2 py-1 text-sm" value={zuordnung[u.kennung] ?? ""} disabled={!isAdmin}
+                  onChange={(e) => setZuordnung({ ...zuordnung, [u.kennung]: e.target.value })}>
+                  <option value="">bitte wählen</option>
+                  {d.netzbereiche.map((o) => <option key={o.wert} value={o.wert}>{o.label}{o.wert === u.vorschlag ? " (laut PLZ)" : ""}</option>)}
+                </select>
+                {isAdmin && (
+                  <button disabled={busy || !zuordnung[u.kennung]} onClick={() => zuordnen(u.kennung, zuordnung[u.kennung])}
+                    className="rounded bg-blue-600 px-3 py-1 text-sm text-white hover:bg-blue-700 disabled:opacity-50">Zuordnen</button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
-      {q.version && (
-        <div className="mt-4 grid gap-3 sm:grid-cols-3">
-          <label className="text-sm text-slate-700">Netzbereich
-            <select className={inp} value={bereich} onChange={(e) => { setBereich(e.target.value); setArt(""); }} disabled={!isAdmin}>
+      {q.version && d.bereiche.length === 0 && (
+        <div className="mt-4">
+          <p className="text-sm text-slate-700">Noch keine Zählpunkte mit bekanntem Netzbetreiber. Netzbereich der EEG wählen:</p>
+          <div className="mt-2 flex flex-wrap items-end gap-2">
+            <select className="rounded border border-slate-300 px-2 py-1 text-sm" value={bereich} onChange={(e) => setBereich(e.target.value)} disabled={!isAdmin}>
               <option value="">bitte wählen</option>
               {d.netzbereiche.map((o) => <option key={o.wert} value={o.wert}>{o.label}{o.wert === d.vorschlag_netzbereich ? " (laut PLZ)" : ""}</option>)}
             </select>
-          </label>
-          <label className="text-sm text-slate-700">Netzebene
-            <select className={inp} value={ebene} onChange={(e) => { setEbene(Number(e.target.value)); setArt(""); }} disabled={!isAdmin}>
-              {[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>Netzebene {n}{n === 7 ? " (Haushalte)" : ""}</option>)}
-            </select>
-          </label>
-          <label className="text-sm text-slate-700">Tarifart
-            <select className={inp} value={art} onChange={(e) => setArt(e.target.value)} disabled={!isAdmin || bereich !== d.auswahl.netzbereich || ebene !== d.auswahl.netzebene}>
-              <option value="">automatisch{d.wirksam.tarifart && bereich === d.auswahl.netzbereich && ebene === d.auswahl.netzebene ? ` (${d.tarifarten.find((o) => o.wert === d.wirksam.tarifart)?.label ?? d.wirksam.tarifart})` : ""}</option>
-              {bereich === d.auswahl.netzbereich && ebene === d.auswahl.netzebene && d.tarifarten.map((o) => <option key={o.wert} value={o.wert}>{o.label}</option>)}
-            </select>
-          </label>
+            {isAdmin && (
+              <button disabled={busy || !bereich} onClick={() => auswahlSpeichern({ netzbereich: bereich, netzebene: 7, tarifart: "" }, true)}
+                className="rounded bg-blue-600 px-3 py-1 text-sm text-white hover:bg-blue-700 disabled:opacity-50">Speichern</button>
+            )}
+          </div>
         </div>
       )}
-      {q.version && (
-        <p className="mt-2 text-xs text-slate-500">
+
+      {d.bereiche.map((b) => (
+        <BereichAbschnitt key={b.netzbereich} b={b} d={d} mehrere={mehrere} isAdmin={isAdmin} busy={busy}
+          onAuswahl={(a) => auswahlSpeichern(a, b.haupt)}
+          onHaupt={(neu) => auswahlSpeichern({ netzbereich: neu, netzebene: 7, tarifart: "" }, true)}
+          onUebernehmen={uebernehmen} onSpaeter={spaeter}
+          onEigene={(p) => onEigeneWerte(p, { netzbereich: b.zeilen_netzbereich, label: b.label })} />
+      ))}
+      {err && <p className="mt-3 text-sm text-red-600">{err}</p>}
+
+      {q.version && d.bereiche.length > 0 && (
+        <p className="mt-4 text-xs text-slate-500">
           {d.gemeinschaft ? `Ermäßigung für ${GEMEINSCHAFT[d.gemeinschaft]} (aus Gemeinschaftstyp und ECType).` : "Für diesen Gemeinschaftstyp gibt es keine Ermäßigung auf das Netzentgelt."}
-          {" "}Gilt für alle Mitglieder der EEG; Zählpunkte anderer Netzbetreiber über die Referenzwerte je Netzbetreiber.
+          {mehrere && " Die Werte des Hauptnetzbereichs gelten allgemein; jeder weitere Netzbereich bekommt eigene Referenzwerte, mit denen seine Mitglieder gerechnet werden."}
         </p>
       )}
-      {isAdmin && q.version && auswahlGeaendert && (
-        <button disabled={busy || !bereich} onClick={auswahlSpeichern} className="mt-3 rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700 disabled:opacity-50">Auswahl speichern</button>
+
+      {q.version && (
+        <p className="mt-4 text-xs text-slate-500">
+          Datenquelle <a href={q.url.replace(/\/?$/, "/") + "v1/index.json"} target="_blank" rel="noreferrer" className="underline">netzentgelte-at</a>,
+          Stand {q.version}, zuletzt geprüft {datum(q.zuletzt_geprueft ?? undefined)}, abgerufen {zeit(q.geladen_am)}.
+          {q.fehler && <span className="text-amber-700"> Letzter Abruf fehlgeschlagen ({zeit(q.versucht_am)}); es gilt der Stand davor.</span>}
+          {isAdmin && <> <button disabled={busy} onClick={aktualisieren} className="text-blue-600 hover:underline disabled:opacity-50">Jetzt abrufen</button></>}
+          {q.hinweis && <span className="block">{q.hinweis}</span>}
+        </p>
       )}
-      {q.version && d.auswahl.netzbereich && offen.length === 0 && (
-        <p className="mt-3 text-sm text-green-700">Keine neuen Werte für diese Auswahl.</p>
+    </section>
+  );
+}
+
+function BereichAbschnitt({ b, d, mehrere, isAdmin, busy, onAuswahl, onHaupt, onUebernehmen, onSpaeter, onEigene }: {
+  b: Bereich; d: Antwort; mehrere: boolean; isAdmin: boolean; busy: boolean;
+  onAuswahl: (a: Auswahl) => void; onHaupt: (netzbereich: string) => void;
+  onUebernehmen: (p: NetzPaket) => void; onSpaeter: (p: NetzPaket) => void; onEigene: (p: NetzPaket) => void;
+}) {
+  const [hauptNeu, setHauptNeu] = useState(b.netzbereich);
+  const [ebene, setEbene] = useState(b.auswahl.netzebene || 7);
+  const [art, setArt] = useState(b.auswahl.tarifart);
+  const [alleZeigen, setAlleZeigen] = useState(false);
+  useEffect(() => { setHauptNeu(b.netzbereich); setEbene(b.auswahl.netzebene || 7); setArt(b.auswahl.tarifart); }, [b]);
+
+  const offen = b.pakete.filter((p) => p.zustand === "offen");
+  const uebrige = b.pakete.filter((p) => p.zustand !== "offen").slice().reverse();
+  const geaendert = ebene !== b.auswahl.netzebene || art !== b.auswahl.tarifart;
+  const ebeneGleich = ebene === b.auswahl.netzebene;
+
+  return (
+    <div className={mehrere ? "mt-5 border-t border-slate-200 pt-4" : "mt-4"}>
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <h3 className="text-sm font-semibold text-slate-900">Netzbereich {b.label}</h3>
+        {mehrere && <span className="text-xs text-slate-500">{b.haupt ? "Hauptnetzbereich, allgemeine Referenzwerte" : "eigene Referenzwerte"}</span>}
+      </div>
+      {b.netzbetreiber.length > 0 && (
+        <p className="text-xs text-slate-500">
+          {b.netzbetreiber.map((n, i) => (
+            <span key={n.kennung}>{i > 0 && "; "}{n.name || n.kennung} ({n.kennung}, {n.zaehlpunkte} Zählpunkt{n.zaehlpunkte === 1 ? "" : "e"}{n.eigene_zuordnung ? ", von Hand zugeordnet" : ""})</span>
+          ))}
+        </p>
       )}
 
+      {offen.map((p) => <PaketKarte key={p.fingerprint} p={p} isAdmin={isAdmin} busy={busy}
+        onUebernehmen={() => onUebernehmen(p)} onSpaeter={() => onSpaeter(p)} onEigene={() => onEigene(p)} gemeinschaft={d.gemeinschaft} />)}
+
+      <div className="mt-3 grid gap-3 sm:grid-cols-3">
+        {b.haupt && (
+          <label className="text-sm text-slate-700">Hauptnetzbereich
+            <select className={inp} value={hauptNeu} onChange={(e) => setHauptNeu(e.target.value)} disabled={!isAdmin}>
+              {d.netzbereiche.map((o) => <option key={o.wert} value={o.wert}>{o.label}</option>)}
+            </select>
+          </label>
+        )}
+        <label className="text-sm text-slate-700">Netzebene
+          <select className={inp} value={ebene} onChange={(e) => { setEbene(Number(e.target.value)); setArt(""); }} disabled={!isAdmin}>
+            {[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>Netzebene {n}{n === 7 ? " (Haushalte)" : ""}</option>)}
+          </select>
+        </label>
+        <label className="text-sm text-slate-700">Tarifart
+          <select className={inp} value={art} onChange={(e) => setArt(e.target.value)} disabled={!isAdmin || !ebeneGleich}>
+            <option value="">automatisch{b.wirksam.tarifart && ebeneGleich ? ` (${b.tarifarten.find((o) => o.wert === b.wirksam.tarifart)?.label ?? b.wirksam.tarifart})` : ""}</option>
+            {ebeneGleich && b.tarifarten.map((o) => <option key={o.wert} value={o.wert}>{o.label}</option>)}
+          </select>
+        </label>
+      </div>
+      {isAdmin && b.haupt && hauptNeu !== b.netzbereich && (
+        <button disabled={busy} onClick={() => onHaupt(hauptNeu)} className="mt-2 rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700 disabled:opacity-50">Hauptnetzbereich ändern</button>
+      )}
+      {isAdmin && geaendert && hauptNeu === b.netzbereich && (
+        <button disabled={busy} onClick={() => onAuswahl({ netzbereich: b.netzbereich, netzebene: ebene, tarifart: art })}
+          className="mt-2 rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700 disabled:opacity-50">Auswahl speichern</button>
+      )}
+      {offen.length === 0 && <p className="mt-2 text-sm text-green-700">Keine neuen Werte für diese Auswahl.</p>}
+
       {uebrige.length > 0 && (
-        <div className="mt-4">
+        <div className="mt-3">
           <button onClick={() => setAlleZeigen(!alleZeigen)} className="text-sm text-blue-600 hover:underline">
             {alleZeigen ? "Frühere Meldungen ausblenden" : `Frühere Meldungen (${uebrige.length})`}
           </button>
@@ -171,7 +283,7 @@ export default function NetzentgelteHinweis({ eegId, isAdmin, neuLaden, onGeaend
                       {ZUSTAND[p.zustand]}
                       {p.zustand === "spaeter" && p.entscheidung?.spaeter_bis ? ` bis ${datum(p.entscheidung.spaeter_bis)}` : ""}
                       {p.entscheidung && p.zustand !== "spaeter" && p.zustand !== "abgedeckt" ? ` am ${datum(p.entscheidung.am)}${p.entscheidung.von ? ` von ${p.entscheidung.von}` : ""}` : ""}
-                      {isAdmin && p.zustand === "spaeter" && <> · <button onClick={() => onEigeneWerte(p)} className="text-blue-600 hover:underline">jetzt bearbeiten</button></>}
+                      {isAdmin && p.zustand === "spaeter" && <> · <button onClick={() => onEigene(p)} className="text-blue-600 hover:underline">jetzt bearbeiten</button></>}
                     </td>
                   </tr>
                 ))}
@@ -180,17 +292,7 @@ export default function NetzentgelteHinweis({ eegId, isAdmin, neuLaden, onGeaend
           )}
         </div>
       )}
-
-      {q.version && (
-        <p className="mt-4 text-xs text-slate-500">
-          Datenquelle <a href={q.url.replace(/\/?$/, "/") + "v1/index.json"} target="_blank" rel="noreferrer" className="underline">netzentgelte-at</a>,
-          Stand {q.version}, zuletzt geprüft {datum(q.zuletzt_geprueft ?? undefined)}, abgerufen {zeit(q.geladen_am)}.
-          {q.fehler && <span className="text-amber-700"> Letzter Abruf fehlgeschlagen ({zeit(q.versucht_am)}); es gilt der Stand davor.</span>}
-          {isAdmin && <> <button disabled={busy} onClick={aktualisieren} className="text-blue-600 hover:underline disabled:opacity-50">Jetzt abrufen</button></>}
-          {q.hinweis && <span className="block">{q.hinweis}</span>}
-        </p>
-      )}
-    </section>
+    </div>
   );
 }
 
@@ -204,15 +306,19 @@ function PaketKarte({ p, isAdmin, busy, onUebernehmen, onSpaeter, onEigene, geme
     if (neu == null) return;
     zeilen.push({ label, alt: alt == null ? "–" : fmt(alt), neu: fmt(neu), geaendert: alt == null || Math.abs(alt - neu) > 1e-6 });
   };
+  const jahr = (v: number) => `${eur(v)}/Jahr`;
   add("Netznutzung, Arbeitspreis", b?.netz_arbeit_ct_kwh, p.netz_arbeit_ct_kwh, ct);
   add("Netzverlust", b?.netz_verlust_ct_kwh, p.netz_verlust_ct_kwh, ct);
-  add("Pauschale (fix)", b?.netz_fix_eur_jahr, p.pauschale_eur_jahr, (v) => `${eur(v)}/Jahr`);
+  add("Pauschale (fix)", b?.netz_fix_eur_jahr, p.pauschale_eur_jahr, jahr);
   add(`Ermäßigung ${GEMEINSCHAFT[gemeinschaft] ?? "EEG"} auf den Arbeitspreis`, b?.netz_reduktion_pct, p.netz_reduktion_pct, (v) => pct(v));
+  add("Elektrizitätsabgabe", b?.elektrizitaetsabgabe_ct_kwh, p.elektrizitaetsabgabe_ct_kwh, ct);
+  add("Erneuerbaren-Förderbeitrag", b?.foerderbeitrag_ct_kwh, p.foerderbeitrag_ct_kwh, ct);
+  add("Förderpauschale und Förderbeitrag je Zählpunkt", b?.foerderpauschale_eur_jahr, p.foerderpauschale_eur_jahr, jahr);
   const entwurf = p.status === "entwurf";
   return (
-    <div className={`mt-4 rounded-lg border px-4 py-3 ${entwurf ? "border-slate-200 bg-slate-50" : "border-amber-300 bg-amber-50"}`}>
+    <div className={`mt-3 rounded-lg border px-4 py-3 ${entwurf ? "border-slate-200 bg-slate-50" : "border-amber-300 bg-amber-50"}`}>
       <p className="text-sm font-semibold text-slate-900">
-        {entwurf ? "Entwurf: " : ""}Neue Netzentgelte ab {datum(p.gueltig_ab)}
+        {entwurf ? "Entwurf: " : ""}Neue Werte ab {datum(p.gueltig_ab)}
       </p>
       <p className="text-xs text-slate-600">
         Quelle: {p.quellen.map((q, i) => (
@@ -246,7 +352,7 @@ function PaketKarte({ p, isAdmin, busy, onUebernehmen, onSpaeter, onEigene, geme
       <p className="mt-2 text-xs text-slate-500">
         {entwurf
           ? "Bis zur Kundmachung rechnet der Kostenvergleich mit den bisherigen Werten. „Später“ blendet die Meldung 7 Tage aus."
-          : "„Übernehmen“ legt ab diesem Tag eine Zeile in den Referenzwerten an (übrige Werte wie bisher). Bis dahin rechnet der Kostenvergleich mit den bisherigen Werten. „Später“ blendet die Meldung 7 Tage aus, höchstens bis zum Stichtag."}
+          : "„Übernehmen“ legt ab diesem Tag eine Zeile in den Referenzwerten an (Lieferant und Einspeisung wie bisher). Bis dahin rechnet der Kostenvergleich mit den bisherigen Werten. „Später“ blendet die Meldung 7 Tage aus, höchstens bis zum Stichtag."}
       </p>
     </div>
   );

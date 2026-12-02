@@ -479,6 +479,7 @@ func main() {
 		r.Put("/eegs/{eegID}/kostenvergleich/econtrol-zugang", kostenvergleichHandler.PutEControlZugang)
 		r.Get("/eegs/{eegID}/kostenvergleich/netzentgelte", kostenvergleichHandler.GetNetzentgelte)
 		r.Put("/eegs/{eegID}/kostenvergleich/netzentgelte/auswahl", kostenvergleichHandler.PutNetzAuswahl)
+		r.Put("/eegs/{eegID}/kostenvergleich/netzentgelte/netzbetreiber", kostenvergleichHandler.PutNetzbetreiberZuordnung)
 		r.Post("/eegs/{eegID}/kostenvergleich/netzentgelte/aktualisieren", kostenvergleichHandler.PostNetzAktualisieren)
 		r.Post("/eegs/{eegID}/kostenvergleich/netzentgelte/{fingerprint}/uebernehmen", kostenvergleichHandler.PostNetzUebernehmen)
 		r.Post("/eegs/{eegID}/kostenvergleich/netzentgelte/{fingerprint}/spaeter", kostenvergleichHandler.PostNetzSpaeter)

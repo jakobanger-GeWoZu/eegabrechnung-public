@@ -4,10 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import type { KVRegeln, KVTarif } from "@/lib/kostenvergleich";
 import { ct, eur, quartale } from "@/lib/kostenvergleich";
 import EControlZugang from "./EControlZugang";
-import NetzentgelteHinweis, { type NetzPaket } from "./NetzentgelteHinweis";
+import NetzentgelteHinweis, { type EigeneZiel, type NetzPaket } from "./NetzentgelteHinweis";
 
 interface TarifZeile {
-  id: string; netzbetreiber: string; gueltig_ab: string; quelle: "econtrol" | "manuell" | "netzentgelte"; plz: string;
+  id: string; netzbetreiber: string; netzbereich: string; gueltig_ab: string; quelle: "econtrol" | "manuell" | "netzentgelte"; plz: string;
   lieferant_name: string; produkt_name: string; tarif: KVTarif; abgerufen_am?: string;
   netz_reduktion_pct: number | null; netz_quelle: string;
 }
@@ -134,6 +134,9 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
   const [mAb, setMAb] = useState(`${heute.getFullYear()}-01-01`);
   const [mNb, setMNb] = useState(""); const [mLief, setMLief] = useState(""); const [mProd, setMProd] = useState("");
   const [mRed, setMRed] = useState("");
+  // Netzbereich der Zeile ('' = allgemein bzw. Hauptnetzbereich); Auswahl aus der Datenquelle.
+  const [mBereich, setMBereich] = useState("");
+  const [bereiche, setBereiche] = useState<{ wert: string; label: string }[]>([]);
   // Aus einem Vorschlag der Datenquelle vorbefüllt („Eigene Werte eintragen“).
   const [mVorschlag, setMVorschlag] = useState<{ fingerprint: string; gueltig_ab: string } | null>(null);
   const [netzNeu, setNetzNeu] = useState(0);
@@ -146,9 +149,11 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
   }
   function bearbeiten(z: TarifZeile) {
     setMVorschlag(null);
+    setMBereich(z.netzbereich || "");
     vorbefuellen(z.tarif, z.gueltig_ab, z.netzbetreiber, z.lieferant_name, z.produkt_name, z.netz_reduktion_pct);
   }
-  function eigeneWerte(p: NetzPaket) {
+  function eigeneWerte(p: NetzPaket, ziel: EigeneZiel) {
+    setMBereich(ziel.netzbereich);
     setMVorschlag({ fingerprint: p.fingerprint, gueltig_ab: p.gueltig_ab });
     vorbefuellen(p.vorlage, p.gueltig_ab, "", p.vorlage_lieferant_name, p.vorlage_produkt_name, p.vorlage_netz_reduktion_pct);
   }
@@ -168,12 +173,13 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
       red = n(mRed);
       if (!Number.isFinite(red) || red < 0 || red > 100) { setErr("Ermäßigung muss zwischen 0 und 100 % liegen."); return; }
     }
+    if (mNb.trim() !== "" && mBereich !== "") { setErr("Entweder Netzbetreiber oder Netzbereich angeben, nicht beides."); return; }
     try {
       await api(`${base}/tarife`, { method: "POST", body: JSON.stringify({
-        gueltig_ab: mAb, netzbetreiber: mNb, lieferant_name: mLief, produkt_name: mProd, tarif, netz_reduktion_pct: red,
+        gueltig_ab: mAb, netzbetreiber: mNb, netzbereich: mBereich, lieferant_name: mLief, produkt_name: mProd, tarif, netz_reduktion_pct: red,
         netzentgelte_fingerprint: mVorschlag?.fingerprint ?? "",
       }) });
-      setMsg("Referenzwerte gespeichert."); setForm({}); setMRed(""); setMVorschlag(null); setNetzNeu((x) => x + 1); await laden();
+      setMsg("Referenzwerte gespeichert."); setForm({}); setMRed(""); setMBereich(""); setMVorschlag(null); setNetzNeu((x) => x + 1); await laden();
     } catch (e) { setErr((e as Error).message); }
   }
   async function loeschen(id: string) {
@@ -189,7 +195,7 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
     <div className="space-y-6">
       {(msg || err) && <p className={`text-sm ${err ? "text-red-600" : "text-green-700"}`}>{err ?? msg}</p>}
 
-      <NetzentgelteHinweis eegId={eegId} isAdmin={isAdmin} neuLaden={netzNeu} onGeaendert={laden} onEigeneWerte={eigeneWerte} />
+      <NetzentgelteHinweis eegId={eegId} isAdmin={isAdmin} neuLaden={netzNeu} onGeaendert={laden} onEigeneWerte={eigeneWerte} onNetzbereiche={setBereiche} />
 
       <section className={card}>
         <h2 className="text-base font-semibold text-slate-900">Mitgliederportal und Regeln für den EEG-Anteil</h2>
@@ -315,12 +321,12 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
         {d.tarife.length === 0 ? <p className="mt-2 text-sm text-slate-600">Noch keine. Ohne Referenzwerte rechnet der Vergleich nicht.</p> : (
           <div className="mt-3 overflow-x-auto">
             <table className="w-full min-w-[640px] text-sm">
-              <thead><tr className="text-left text-xs text-slate-500"><th className="py-1">Gültig ab</th><th>Netzbetreiber</th><th>Quelle</th><th className="text-right">Netz Arbeit</th><th className="text-right">Ermäßigung</th><th className="text-right">Lieferant</th><th className="text-right">Einspeisung</th><th className="text-right">Markt (günstigst / Ø)</th><th /></tr></thead>
+              <thead><tr className="text-left text-xs text-slate-500"><th className="py-1">Gültig ab</th><th>Gilt für</th><th>Quelle</th><th className="text-right">Netz Arbeit</th><th className="text-right">Ermäßigung</th><th className="text-right">Lieferant</th><th className="text-right">Einspeisung</th><th className="text-right">Markt (günstigst / Ø)</th><th /></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {d.tarife.map((z) => (
                   <tr key={z.id}>
                     <td className="py-1">{z.gueltig_ab}</td>
-                    <td>{z.netzbetreiber || "alle"}</td>
+                    <td>{z.netzbetreiber ? `Netzbetreiber ${z.netzbetreiber}` : z.netzbereich ? `Netzbereich ${bereiche.find((o) => o.wert === z.netzbereich)?.label ?? z.netzbereich}` : "alle"}</td>
                     <td title={z.netz_quelle || undefined}>
                       {z.quelle === "econtrol" ? `E-Control${z.plz ? ` (PLZ ${z.plz})` : ""}` : z.quelle === "netzentgelte" ? "Datenquelle Netzentgelte" : "von Hand"}
                       {z.netz_quelle && z.quelle !== "netzentgelte" && <span className="block text-xs text-slate-500">Netz: Datenquelle</span>}
@@ -347,16 +353,23 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
       {isAdmin && (
         <section id="referenzwerte-von-hand" className={card}>
           <h2 className="text-base font-semibold text-slate-900">Referenzwerte von Hand</h2>
-          <p className="mt-1 text-xs text-slate-500">Alle Werte netto. Gleiche Kombination aus „gültig ab“ und Netzbetreiber überschreibt die bestehende Zeile.</p>
+          <p className="mt-1 text-xs text-slate-500">Alle Werte netto. Gleiche Kombination aus „gültig ab“, Netzbetreiber und Netzbereich überschreibt die bestehende Zeile.</p>
           {mVorschlag && (
             <p className="mt-2 rounded bg-blue-50 px-3 py-2 text-sm text-blue-800">
               Vorbefüllt mit den neuen Netzentgelten ab {mVorschlag.gueltig_ab}. Werte prüfen, anpassen und speichern; die Meldung gilt dann als erledigt.{" "}
-              <button onClick={() => { setMVorschlag(null); setForm({}); setMRed(""); }} className="underline">Verwerfen</button>
+              <button onClick={() => { setMVorschlag(null); setForm({}); setMRed(""); setMBereich(""); }} className="underline">Verwerfen</button>
             </p>
           )}
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             <label className="text-sm text-slate-700">Gültig ab<input type="date" className={inp} value={mAb} onChange={(e) => setMAb(e.target.value)} /></label>
-            <label className="text-sm text-slate-700">Nur für Netzbetreiber (optional)<input className={inp} value={mNb} onChange={(e) => setMNb(e.target.value)} maxLength={8} /></label>
+            <label className="text-sm text-slate-700">Nur für Netzbereich (optional)
+              <select className={inp} value={mBereich} onChange={(e) => setMBereich(e.target.value)}>
+                <option value="">alle bzw. Hauptnetzbereich</option>
+                {bereiche.map((o) => <option key={o.wert} value={o.wert}>{o.label}</option>)}
+                {mBereich && !bereiche.some((o) => o.wert === mBereich) && <option value={mBereich}>{mBereich}</option>}
+              </select>
+            </label>
+            <label className="text-sm text-slate-700">Nur für Netzbetreiber (optional, z. B. AT002000)<input className={inp} value={mNb} onChange={(e) => setMNb(e.target.value)} maxLength={8} /></label>
             <label className="text-sm text-slate-700">Richtwert: Lieferant<input className={inp} value={mLief} onChange={(e) => setMLief(e.target.value)} /></label>
             <label className="text-sm text-slate-700">Richtwert: Produkt<input className={inp} value={mProd} onChange={(e) => setMProd(e.target.value)} /></label>
             <label className="text-sm text-slate-700">EEG-Ermäßigung Netz-Arbeitspreis ab diesem Datum (%, optional)

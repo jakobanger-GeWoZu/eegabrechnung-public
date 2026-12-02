@@ -29,8 +29,9 @@ type KVTarifZeile struct {
 	ID            uuid.UUID             `json:"id"`
 	EegID         uuid.UUID             `json:"eeg_id"`
 	Netzbetreiber string                `json:"netzbetreiber"`
-	GueltigAb     string                `json:"gueltig_ab"` // YYYY-MM-DD
-	Quelle        string                `json:"quelle"`     // econtrol | manuell | netzentgelte
+	Netzbereich   string                `json:"netzbereich"` // '' = alle bzw. Hauptnetzbereich
+	GueltigAb     string                `json:"gueltig_ab"`  // YYYY-MM-DD
+	Quelle        string                `json:"quelle"`      // econtrol | manuell | netzentgelte
 	PLZ           string                `json:"plz"`
 	LieferantName string                `json:"lieferant_name"`
 	ProduktName   string                `json:"produkt_name"`
@@ -49,7 +50,7 @@ const kvTarifCols = `id, eeg_id, netzbetreiber, to_char(gueltig_ab, 'YYYY-MM-DD'
 	lieferant_ct_kwh, lieferant_grund_eur_jahr, netz_arbeit_ct_kwh, netz_verlust_ct_kwh, netz_fix_eur_jahr,
 	elektrizitaetsabgabe_ct_kwh, foerderbeitrag_ct_kwh, foerderpauschale_eur_jahr, sonstige_abgaben_pct, ust_pct,
 	einspeise_ct_kwh, weitere_abgaben_ct_kwh, weitere_abgaben_eur_jahr, markt_min_ct_kwh, markt_min_grund_eur_jahr,
-	markt_avg_ct_kwh, markt_avg_grund_eur_jahr, markt_einspeise_max_ct_kwh, markt_einspeise_avg_ct_kwh, abgerufen_am, updated_at, netz_reduktion_pct, netz_quelle`
+	markt_avg_ct_kwh, markt_avg_grund_eur_jahr, markt_einspeise_max_ct_kwh, markt_einspeise_avg_ct_kwh, abgerufen_am, updated_at, netz_reduktion_pct, netz_quelle, netzbereich`
 
 func scanKVTarif(row pgx.Row) (KVTarifZeile, error) {
 	var z KVTarifZeile
@@ -58,14 +59,14 @@ func scanKVTarif(row pgx.Row) (KVTarifZeile, error) {
 		&t.LieferantCtKwh, &t.LieferantGrundEur, &t.NetzArbeitCtKwh, &t.NetzVerlustCtKwh, &t.NetzFixEurJahr,
 		&t.ElAbgabeCtKwh, &t.FoerderbeitragCtKwh, &t.FoerderpauschaleEur, &t.SonstigeAbgabenPct, &t.UStPct,
 		&t.EinspeiseCtKwh, &t.WeitereCtKwh, &t.WeitereEurJahr, &t.MarktMinCtKwh, &t.MarktMinGrundEur,
-		&t.MarktAvgCtKwh, &t.MarktAvgGrundEur, &t.MarktEinspMaxCtKwh, &t.MarktEinspAvgCtKwh, &z.AbgerufenAm, &z.UpdatedAt, &z.NetzReduktionPct, &z.NetzQuelle)
+		&t.MarktAvgCtKwh, &t.MarktAvgGrundEur, &t.MarktEinspMaxCtKwh, &t.MarktEinspAvgCtKwh, &z.AbgerufenAm, &z.UpdatedAt, &z.NetzReduktionPct, &z.NetzQuelle, &z.Netzbereich)
 	return z, err
 }
 
 // ListTarife liefert alle Referenzwerte der EEG, neueste zuerst.
 func (r *KostenvergleichRepository) ListTarife(ctx context.Context, eegID uuid.UUID) ([]KVTarifZeile, error) {
 	rows, err := r.db.Query(ctx, `SELECT `+kvTarifCols+` FROM kostenvergleich_tarife WHERE eeg_id = $1
-		ORDER BY gueltig_ab DESC, netzbetreiber`, eegID)
+		ORDER BY gueltig_ab DESC, netzbereich, netzbetreiber`, eegID)
 	if err != nil {
 		return nil, fmt.Errorf("list kostenvergleich_tarife: %w", err)
 	}
@@ -81,7 +82,7 @@ func (r *KostenvergleichRepository) ListTarife(ctx context.Context, eegID uuid.U
 	return out, rows.Err()
 }
 
-// UpsertTarif speichert eine Zeile; dieselbe (EEG, Netzbetreiber, gültig ab) wird überschrieben.
+// UpsertTarif speichert eine Zeile; dieselbe (EEG, Netzbetreiber, Netzbereich, gültig ab) wird überschrieben.
 func (r *KostenvergleichRepository) UpsertTarif(ctx context.Context, z KVTarifZeile) (KVTarifZeile, error) {
 	t := z.Tarif
 	var raw any
@@ -94,9 +95,9 @@ func (r *KostenvergleichRepository) UpsertTarif(ctx context.Context, z KVTarifZe
 			elektrizitaetsabgabe_ct_kwh, foerderbeitrag_ct_kwh, foerderpauschale_eur_jahr, sonstige_abgaben_pct, ust_pct,
 			einspeise_ct_kwh, weitere_abgaben_ct_kwh, weitere_abgaben_eur_jahr, abgerufen_am, rohdaten,
 			markt_min_ct_kwh, markt_min_grund_eur_jahr, markt_avg_ct_kwh, markt_avg_grund_eur_jahr,
-			markt_einspeise_max_ct_kwh, markt_einspeise_avg_ct_kwh, netz_reduktion_pct, netz_quelle)
-		VALUES ($1,$2,$3::date,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23,$24,$25,$26,$27,$28,$29,$30)
-		ON CONFLICT (eeg_id, netzbetreiber, gueltig_ab) DO UPDATE SET
+			markt_einspeise_max_ct_kwh, markt_einspeise_avg_ct_kwh, netz_reduktion_pct, netz_quelle, netzbereich)
+		VALUES ($1,$2,$3::date,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23,$24,$25,$26,$27,$28,$29,$30,$31)
+		ON CONFLICT (eeg_id, netzbetreiber, netzbereich, gueltig_ab) DO UPDATE SET
 			quelle = EXCLUDED.quelle, plz = EXCLUDED.plz, lieferant_name = EXCLUDED.lieferant_name,
 			produkt_name = EXCLUDED.produkt_name, lieferant_ct_kwh = EXCLUDED.lieferant_ct_kwh,
 			lieferant_grund_eur_jahr = EXCLUDED.lieferant_grund_eur_jahr, netz_arbeit_ct_kwh = EXCLUDED.netz_arbeit_ct_kwh,
@@ -116,7 +117,7 @@ func (r *KostenvergleichRepository) UpsertTarif(ctx context.Context, z KVTarifZe
 		t.ElAbgabeCtKwh, t.FoerderbeitragCtKwh, t.FoerderpauschaleEur, t.SonstigeAbgabenPct, t.UStPct,
 		t.EinspeiseCtKwh, t.WeitereCtKwh, t.WeitereEurJahr, z.AbgerufenAm, raw,
 		t.MarktMinCtKwh, t.MarktMinGrundEur, t.MarktAvgCtKwh, t.MarktAvgGrundEur, t.MarktEinspMaxCtKwh, t.MarktEinspAvgCtKwh,
-		z.NetzReduktionPct, z.NetzQuelle)
+		z.NetzReduktionPct, z.NetzQuelle, z.Netzbereich)
 	out, err := scanKVTarif(row)
 	if err != nil {
 		return KVTarifZeile{}, fmt.Errorf("upsert kostenvergleich_tarife: %w", err)

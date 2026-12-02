@@ -65,6 +65,42 @@ type Reduktion struct {
 	Anmerkung    string   `json:"anmerkung,omitempty"`
 }
 
+// Abgabe ist ein Eintrag aus abgaben.json (Elektrizitätsabgabe, Erneuerbaren-Förderbeitrag
+// und -Förderpauschale), netto.
+type Abgabe struct {
+	ID         string  `json:"id"`
+	Art        string  `json:"art"` // elektrizitaetsabgabe | foerderbeitrag_arbeit | foerderbeitrag_netzverlust | foerderbeitrag_leistung | foerderpauschale
+	Wert       float64 `json:"wert"`
+	Einheit    string  `json:"einheit"` // ct_kwh | eur_kw_jahr | eur_zaehlpunkt_jahr
+	Netzebene  int     `json:"netzebene,omitempty"`
+	Messart    string  `json:"messart,omitempty"`
+	Variante   string  `json:"variante,omitempty"`
+	GueltigAb  string  `json:"gueltig_ab"`
+	GueltigBis *string `json:"gueltig_bis"`
+	Status     string  `json:"status"`
+	Quelle     Quelle  `json:"quelle"`
+	Anmerkung  string  `json:"anmerkung,omitempty"`
+}
+
+// Netzbetreiber ist ein Eintrag aus netzbetreiber.json: die Kennung aus der
+// Zählpunktnummer (Stellen 1–8, z. B. AT002000) und der Netzbereich, dessen Tarife gelten.
+type Netzbetreiber struct {
+	ID          string `json:"id"`
+	Nummer      string `json:"nummer,omitempty"`
+	Name        string `json:"name"`
+	Bundesland  string `json:"bundesland,omitempty"`
+	Netzbereich string `json:"netzbereich"`
+}
+
+// Kennung: die Netzbetreiber-Nummer in Großbuchstaben (Feld nummer, sonst id).
+func (n Netzbetreiber) Kennung() string {
+	k := n.Nummer
+	if k == "" {
+		k = n.ID
+	}
+	return strings.ToUpper(strings.TrimSpace(k))
+}
+
 // Verordnung ist eine im RIS erschienene Verordnung, deren Werte noch nicht eingetragen sind.
 type Verordnung struct {
 	BGBl  string `json:"bgbl"`
@@ -85,9 +121,11 @@ type Index struct {
 
 // Stand ist der zuletzt geladene Inhalt der Datenquelle.
 type Stand struct {
-	Index        Index         `json:"index"`
-	Netzentgelte []Netzentgelt `json:"netzentgelte"`
-	Reduktionen  []Reduktion   `json:"reduktionen"`
+	Index         Index           `json:"index"`
+	Netzentgelte  []Netzentgelt   `json:"netzentgelte"`
+	Reduktionen   []Reduktion     `json:"reduktionen"`
+	Abgaben       []Abgabe        `json:"abgaben"`
+	Netzbetreiber []Netzbetreiber `json:"netzbetreiber"`
 }
 
 // Hole lädt index.json und die Dateien. basis ist die Wurzel der Seite (mit oder ohne /).
@@ -119,6 +157,25 @@ func Hole(ctx context.Context, client *http.Client, basis string) (Stand, error)
 		return st, err
 	}
 	st.Netzentgelte, st.Reduktionen = ne.Eintraege, re.Eintraege
+	// Abgaben und Netzbetreiber sind jünger als das Format: nur laden, wenn index.json sie nennt.
+	if st.Index.Dateien["abgaben"] != "" {
+		var ab struct {
+			Eintraege []Abgabe `json:"eintraege"`
+		}
+		if err := holeJSON(ctx, client, pfad("abgaben"), &ab); err != nil {
+			return st, err
+		}
+		st.Abgaben = ab.Eintraege
+	}
+	if st.Index.Dateien["netzbetreiber"] != "" {
+		var nb struct {
+			Eintraege []Netzbetreiber `json:"eintraege"`
+		}
+		if err := holeJSON(ctx, client, pfad("netzbetreiber"), &nb); err != nil {
+			return st, err
+		}
+		st.Netzbetreiber = nb.Eintraege
+	}
 	return st, nil
 }
 
@@ -192,9 +249,15 @@ type Paket struct {
 	LeistungCtKw     *float64 `json:"leistungspreis_ct_kw"`
 	LeistungZeitraum string   `json:"leistungspreis_zeitraum,omitempty"`
 	ReduktionPct     *float64 `json:"netz_reduktion_pct"`
-	Quellen          []Quelle `json:"quellen"`
-	Anmerkungen      []string `json:"anmerkungen"`
-	EintragIDs       []string `json:"eintrag_ids"`
+	// Abgaben (nil = die Datenquelle nennt für diesen Tag keinen Wert).
+	ElAbgabeCtKwh       *float64 `json:"elektrizitaetsabgabe_ct_kwh"`
+	FoerderbeitragCtKwh *float64 `json:"foerderbeitrag_ct_kwh"`     // Arbeit + Netzverlust
+	FoerderpauschaleEur *float64 `json:"foerderpauschale_eur_jahr"` // Förderpauschale + Förderbeitrag je Zählpunkt
+	// Förderbeitrag als Leistungspreis (€/kW und Jahr): nur Hinweis, Leistung je Mitglied fehlt.
+	FoerderLeistungEurKw *float64 `json:"foerderbeitrag_leistung_eur_kw_jahr"`
+	Quellen              []Quelle `json:"quellen"`
+	Anmerkungen          []string `json:"anmerkungen"`
+	EintragIDs           []string `json:"eintrag_ids"`
 }
 
 func kundgemachtAb(inKraftAb []string, ab string) bool {
@@ -210,121 +273,185 @@ func gilt(ab string, bis *string, tag string) bool {
 	return ab <= tag && (bis == nil || *bis >= tag)
 }
 
+// eintrag ist ein Wert einer Komponente (Netzentgelt, Ermäßigung, je Abgabe) mit Gültigkeit.
+type eintrag struct {
+	id, ab, status string
+	bis            *string
+	genau          bool // genauer Tarifart-Treffer (nur Netzentgelte)
+	quelle         Quelle
+	anmerkung      string
+	ne             *Netzentgelt
+	re             *Reduktion
+	abg            *Abgabe
+}
+
+// komponente wählt je Stichtag einen Eintrag. Ein Entwurf fällt weg, sobald etwas ab
+// demselben Tag oder später in Kraft steht (die Verordnung ist dann kundgemacht).
+// Sonst gilt der jüngste Beginn, bei gleichem Beginn der genaue Treffer, dann in Kraft
+// vor Entwurf. Ein älterer, offen endender Wert verdrängt also keinen späteren Entwurf.
+type komponente []eintrag
+
+func (k komponente) beste(tag string) *eintrag {
+	var inKraftAb []string
+	for _, e := range k {
+		if e.status == "in_kraft" {
+			inKraftAb = append(inKraftAb, e.ab)
+		}
+	}
+	var b *eintrag
+	for i := range k {
+		e := &k[i]
+		if !gilt(e.ab, e.bis, tag) || (e.status != "in_kraft" && kundgemachtAb(inKraftAb, e.ab)) {
+			continue
+		}
+		if b == nil || e.ab > b.ab ||
+			(e.ab == b.ab && (e.genau && !b.genau || e.genau == b.genau && e.status == "in_kraft" && b.status != "in_kraft")) {
+			b = e
+		}
+	}
+	return b
+}
+
+func passtEbene(liste []int, ebene int) bool {
+	for _, n := range liste {
+		if n == ebene {
+			return true
+		}
+	}
+	return false
+}
+
+// abgabePasst: Förderbeitrag je Netzebene (Eintrag Netzebene 1 gilt für 1 und 2) und
+// Messart (Präfix, „leistungsgemessen“ gilt auch für „…_bis_10kw“); Förderpauschale
+// Netzebene 3 gilt für 1 bis 3; Elektrizitätsabgabe ohne Netzebene, Variante
+// „haushalt“ für nicht leistungsgemessene Zählpunkte auf Netzebene 7, sonst „sonstige“.
+func abgabePasst(e Abgabe, ebene int, messart string) bool {
+	switch e.Art {
+	case "elektrizitaetsabgabe":
+		if e.Variante == "" {
+			return true
+		}
+		haushalt := ebene == 7 && messart == "nicht_leistungsgemessen"
+		return e.Variante == "haushalt" && haushalt || e.Variante == "sonstige" && !haushalt
+	case "foerderpauschale":
+		return e.Netzebene == ebene || ebene <= 3 && e.Netzebene == 3
+	default:
+		ok := e.Netzebene == ebene || ebene == 2 && e.Netzebene == 1
+		return ok && (e.Messart == "" || strings.HasPrefix(messart, e.Messart))
+	}
+}
+
 // Pakete bildet je Stichtag, an dem sich für die Auswahl etwas ändert, einen Vorschlag
-// mit den dann geltenden Werten. Entwürfe sind nur dabei, solange für denselben
-// Schlüssel nichts ab demselben Tag oder später in Kraft steht.
+// mit den dann geltenden Werten (Netzentgelt, Ermäßigung, Abgaben).
 func Pakete(st Stand, a Auswahl, gemeinschaft string) []Paket {
-	var ne []Netzentgelt
-	for _, e := range st.Netzentgelte {
-		if e.Netzbereich == a.Netzbereich && e.Netzebene == a.Netzebene && passtTarifart(e, a.Tarifart) {
-			ne = append(ne, e)
+	messart, _, _ := strings.Cut(a.Tarifart, "|")
+	komp := map[string]komponente{}
+	for i := range st.Netzentgelte {
+		e := &st.Netzentgelte[i]
+		if e.Netzbereich == a.Netzbereich && e.Netzebene == a.Netzebene && passtTarifart(*e, a.Tarifart) {
+			komp["netz"] = append(komp["netz"], eintrag{id: e.ID, ab: e.GueltigAb, bis: e.GueltigBis, status: e.Status, quelle: e.Quelle,
+				anmerkung: e.Anmerkung, genau: TarifartSchluessel(e.Messart, e.Variante) == a.Tarifart, ne: e})
 		}
 	}
-	var re []Reduktion
 	if gemeinschaft != "" {
-		for _, r := range st.Reduktionen {
-			if r.Gemeinschaft != gemeinschaft {
-				continue
-			}
-			for _, n := range r.Netzebenen {
-				if n == a.Netzebene {
-					re = append(re, r)
-					break
-				}
+		for i := range st.Reduktionen {
+			r := &st.Reduktionen[i]
+			if r.Gemeinschaft == gemeinschaft && passtEbene(r.Netzebenen, a.Netzebene) {
+				komp["reduktion"] = append(komp["reduktion"], eintrag{id: r.ID, ab: r.GueltigAb, bis: r.GueltigBis, status: r.Status, quelle: r.Quelle, re: r})
 			}
 		}
 	}
+	for i := range st.Abgaben {
+		e := &st.Abgaben[i]
+		if abgabePasst(*e, a.Netzebene, messart) {
+			anm := ""
+			if e.Art == "elektrizitaetsabgabe" {
+				anm = e.Anmerkung
+			}
+			komp[e.Art] = append(komp[e.Art], eintrag{id: e.ID, ab: e.GueltigAb, bis: e.GueltigBis, status: e.Status, quelle: e.Quelle, anmerkung: anm, abg: e})
+		}
+	}
+	reihenfolge := []string{"netz", "reduktion", "elektrizitaetsabgabe", "foerderbeitrag_arbeit", "foerderbeitrag_netzverlust",
+		"foerderbeitrag_leistung", "foerderpauschale"}
+
 	tage := map[string]bool{}
-	for _, e := range ne {
-		tage[e.GueltigAb] = true
-	}
-	for _, r := range re {
-		tage[r.GueltigAb] = true
-	}
-	// Ein Entwurf fällt weg, sobald für denselben Schlüssel etwas ab demselben Tag oder
-	// später in Kraft steht (die Verordnung ist dann kundgemacht). Sonst gilt je Stichtag
-	// der jüngste Beginn, bei gleichem Beginn in Kraft vor Entwurf. Ein älterer, offen
-	// endender Wert in Kraft verdrängt also keinen Entwurf mit späterem Beginn.
-	var neAb, reAb []string
-	for _, e := range ne {
-		if e.Status == "in_kraft" {
-			neAb = append(neAb, e.GueltigAb)
+	for _, k := range komp {
+		for _, e := range k {
+			tage[e.ab] = true
 		}
-	}
-	for _, r := range re {
-		if r.Status == "in_kraft" {
-			reAb = append(reAb, r.GueltigAb)
-		}
-	}
-	besterNE := func(tag string) *Netzentgelt {
-		var b *Netzentgelt
-		for i := range ne {
-			e := &ne[i]
-			if !gilt(e.GueltigAb, e.GueltigBis, tag) {
-				continue
-			}
-			if e.Status != "in_kraft" && kundgemachtAb(neAb, e.GueltigAb) {
-				continue
-			}
-			genau := TarifartSchluessel(e.Messart, e.Variante) == a.Tarifart
-			bGenau := b != nil && TarifartSchluessel(b.Messart, b.Variante) == a.Tarifart
-			if b == nil || e.GueltigAb > b.GueltigAb ||
-				(e.GueltigAb == b.GueltigAb && (genau && !bGenau || genau == bGenau && e.Status == "in_kraft")) {
-				b = e
-			}
-		}
-		return b
-	}
-	besteRE := func(tag string) *Reduktion {
-		var b *Reduktion
-		for i := range re {
-			r := &re[i]
-			if !gilt(r.GueltigAb, r.GueltigBis, tag) {
-				continue
-			}
-			if r.Status != "in_kraft" && kundgemachtAb(reAb, r.GueltigAb) {
-				continue
-			}
-			if b == nil || r.GueltigAb > b.GueltigAb || (r.GueltigAb == b.GueltigAb && r.Status == "in_kraft") {
-				b = r
-			}
-		}
-		return b
 	}
 	var sortiert []string
 	for t := range tage {
 		sortiert = append(sortiert, t)
 	}
 	sort.Strings(sortiert)
+
+	plus := func(z **float64, v float64) {
+		if *z == nil {
+			*z = new(float64)
+		}
+		**z += v
+	}
 	out := []Paket{}
 	for _, tag := range sortiert {
-		e, r := besterNE(tag), besteRE(tag)
-		if (e == nil || e.GueltigAb != tag) && (r == nil || r.GueltigAb != tag) {
+		gewaehlt := map[string]*eintrag{}
+		neu := false
+		for _, name := range reihenfolge {
+			if e := komp[name].beste(tag); e != nil {
+				gewaehlt[name] = e
+				neu = neu || e.ab == tag
+			}
+		}
+		if !neu {
 			continue // an diesem Tag beginnt nur ein verdrängter Eintrag
 		}
-		p := Paket{GueltigAb: tag, Status: "in_kraft", Quellen: []Quelle{}, Anmerkungen: []string{}, EintragIDs: []string{}}
-		if e != nil {
-			p.NetzArbeitCtKwh, p.NetzVerlustCtKwh, p.PauschaleEurJahr = e.ArbeitspreisCtKwh, e.NetzverlustCtKwh, e.PauschaleEurJahr
-			p.LeistungCtKw, p.LeistungZeitraum = e.LeistungspreisCtKw, e.LeistungspreisZeitr
-			if e.Status != "in_kraft" {
-				p.Status = "entwurf"
-			}
-			p.Quellen = append(p.Quellen, e.Quelle)
-			p.EintragIDs = append(p.EintragIDs, e.ID)
-			if e.Anmerkung != "" {
-				p.Anmerkungen = append(p.Anmerkungen, e.Anmerkung)
-			}
+		if gewaehlt["netz"] == nil && len(komp["netz"]) > 0 {
+			continue // vor dem ersten Netzentgelt: Abgaben allein sind kein Vorschlag
 		}
-		if r != nil {
-			v := r.ReduktionPct
-			p.ReduktionPct = &v
-			if r.Status != "in_kraft" {
+		p := Paket{GueltigAb: tag, Status: "in_kraft", Quellen: []Quelle{}, Anmerkungen: []string{}, EintragIDs: []string{}}
+		for _, name := range reihenfolge {
+			e := gewaehlt[name]
+			if e == nil {
+				continue
+			}
+			if e.status != "in_kraft" {
 				p.Status = "entwurf"
 			}
-			if e == nil || r.Quelle.URL != e.Quelle.URL || r.Quelle.Fundstelle != e.Quelle.Fundstelle {
-				p.Quellen = append(p.Quellen, r.Quelle)
+			p.EintragIDs = append(p.EintragIDs, e.id)
+			doppelt := false
+			for _, q := range p.Quellen {
+				doppelt = doppelt || q.URL == e.quelle.URL && q.Fundstelle == e.quelle.Fundstelle
 			}
-			p.EintragIDs = append(p.EintragIDs, r.ID)
+			if !doppelt {
+				p.Quellen = append(p.Quellen, e.quelle)
+			}
+			if e.anmerkung != "" {
+				p.Anmerkungen = append(p.Anmerkungen, e.anmerkung)
+			}
+			switch {
+			case e.ne != nil:
+				p.NetzArbeitCtKwh, p.NetzVerlustCtKwh, p.PauschaleEurJahr = e.ne.ArbeitspreisCtKwh, e.ne.NetzverlustCtKwh, e.ne.PauschaleEurJahr
+				p.LeistungCtKw, p.LeistungZeitraum = e.ne.LeistungspreisCtKw, e.ne.LeistungspreisZeitr
+			case e.re != nil:
+				v := e.re.ReduktionPct
+				p.ReduktionPct = &v
+			case e.abg != nil:
+				w := e.abg.Wert
+				switch name {
+				case "elektrizitaetsabgabe":
+					p.ElAbgabeCtKwh = &w
+				case "foerderbeitrag_arbeit", "foerderbeitrag_netzverlust":
+					plus(&p.FoerderbeitragCtKwh, w)
+				case "foerderpauschale":
+					plus(&p.FoerderpauschaleEur, w)
+				case "foerderbeitrag_leistung":
+					if e.abg.Einheit == "eur_zaehlpunkt_jahr" {
+						plus(&p.FoerderpauschaleEur, w)
+					} else {
+						p.FoerderLeistungEurKw = &w
+					}
+				}
+			}
 		}
 		p.Fingerprint = fingerprint(a, gemeinschaft, p)
 		out = append(out, p)
@@ -342,7 +469,8 @@ func fingerprint(a Auswahl, gemeinschaft string, p Paket) string {
 		return fmt.Sprintf("%.6g", *v)
 	}
 	s := strings.Join([]string{a.Netzbereich, fmt.Sprint(a.Netzebene), a.Tarifart, gemeinschaft, p.GueltigAb, p.Status,
-		f(p.NetzArbeitCtKwh), f(p.NetzVerlustCtKwh), f(p.PauschaleEurJahr), f(p.LeistungCtKw), f(p.ReduktionPct)}, "\x1f")
+		f(p.NetzArbeitCtKwh), f(p.NetzVerlustCtKwh), f(p.PauschaleEurJahr), f(p.LeistungCtKw), f(p.ReduktionPct),
+		f(p.ElAbgabeCtKwh), f(p.FoerderbeitragCtKwh), f(p.FoerderpauschaleEur), f(p.FoerderLeistungEurKw)}, "\x1f")
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])[:24]
 }
@@ -518,4 +646,15 @@ func SpaeterBis(heute time.Time, gueltigAb string) string {
 		return gueltigAb
 	}
 	return bis
+}
+
+// NetzbetreiberMap: Kennung → Eintrag der Datenquelle.
+func NetzbetreiberMap(st Stand) map[string]Netzbetreiber {
+	m := make(map[string]Netzbetreiber, len(st.Netzbetreiber))
+	for _, n := range st.Netzbetreiber {
+		if k := n.Kennung(); k != "" && n.Netzbereich != "" {
+			m[k] = n
+		}
+	}
+	return m
 }
