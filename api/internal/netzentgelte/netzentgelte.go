@@ -487,6 +487,14 @@ var bereichLabel = map[string]string{
 	"tirol": "Tirol", "innsbruck": "Innsbruck", "vorarlberg": "Vorarlberg", "wien": "Wien", "kleinwalsertal": "Kleinwalsertal",
 }
 
+// BereichLabel liefert den Anzeigenamen eines Netzbereichs (sonst die Kennung).
+func BereichLabel(b string) string {
+	if l := bereichLabel[b]; l != "" {
+		return l
+	}
+	return b
+}
+
 var messartLabel = map[string]string{
 	"nicht_leistungsgemessen":      "nicht leistungsgemessen (Haushalt)",
 	"leistungsgemessen":            "leistungsgemessen",

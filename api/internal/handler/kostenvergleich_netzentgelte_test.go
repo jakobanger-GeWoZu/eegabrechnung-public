@@ -305,9 +305,14 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mw, unb, _ := k.mitglied(memberW, []string{"AT009000"}, tarife)
-	if len(mw.Bereiche) != 1 || mw.Bereiche[0] != "wien" || len(unb) != 0 || mw.Genau != nil {
-		t.Fatalf("Netzbereiche Wien: %+v %v", mw, unb)
+	mw, unb, hw := k.mitglied(memberW, []string{"AT009000"}, tarife)
+	if len(mw.Bereiche) != 1 || mw.Bereiche[0] != "wien" || len(unb) != 0 || mw.Genau != nil || len(hw) != 0 {
+		t.Fatalf("Netzbereiche Wien: %+v %v %v", mw, unb, hw)
+	}
+	// Ohne Zeilen für Wien: Hinweis, dass mit den allgemeinen Werten gerechnet wird.
+	ohneWien := slices.DeleteFunc(slices.Clone(tarife), func(t repository.KVTarifZeile) bool { return t.Netzbereich == "wien" })
+	if _, _, hw := k.mitglied(memberW, []string{"AT009000"}, ohneWien); len(hw) != 1 || !strings.Contains(hw[0], "Wien") {
+		t.Errorf("Hinweis fehlender Netzbereich Wien: %v", hw)
 	}
 	if z := tarifFuerMonat(tarife, mw, "2026-06-01"); z == nil || z.Netzbereich != "wien" {
 		t.Errorf("Mitglied Wien rechnet mit %+v", z)
@@ -371,7 +376,7 @@ func TestNetzentgelteVorschlaege(t *testing.T) {
 	}
 	tarife, _ = kvRepo.ListTarife(ctx, eegA)
 	k, _ = h.netzKontext(ctx, eA, nil)
-	mn, _, hw := k.mitglied(memberN, []string{"AT002000"}, tarife)
+	mn, _, hw = k.mitglied(memberN, []string{"AT002000"}, tarife)
 	if mn.Genau == nil || len(hw) != 1 {
 		t.Errorf("vor Übernehmen NE6: %+v %v", mn, hw)
 	}

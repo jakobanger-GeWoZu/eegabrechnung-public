@@ -289,6 +289,13 @@ func (k *kvNetzKontext) mitglied(memberID uuid.UUID, nb []string, tarife []repos
 		hinweise = append(hinweise, "Zählpunkte mit verschiedener Netzebene oder Tarifart: gerechnet mit Netzebene "+
 			itoa(g.a.Netzebene)+" (erster Bezugs-Zählpunkt).")
 	}
+	if g.b != k.hauptBereich && !slices.ContainsFunc(tarife, func(t repository.KVTarifZeile) bool {
+		return t.Netzbereich == g.b || (t.Netzbetreiber != "" && slices.Contains(nb, t.Netzbetreiber))
+	}) {
+		hinweise = append(hinweise, "Für den Netzbereich "+netzentgelte.BereichLabel(g.b)+
+			" sind noch keine Netzentgelte übernommen: gerechnet mit den allgemeinen Werten ("+
+			netzentgelte.BereichLabel(k.hauptBereich)+"). Übernehmen unter Einstellungen › Kostenvergleich.")
+	}
 	if g.x {
 		s := k.zeilen(g.b, g.a, true)
 		m.Genau = &s
