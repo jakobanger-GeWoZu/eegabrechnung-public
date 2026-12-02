@@ -208,7 +208,7 @@ export default async function EEGOverviewPage({ params }: Props) {
           ? "Bitte prüfen und übernehmen. Ohne übernommene Werte rechnet der Kostenvergleich ab diesem Tag nicht."
           : "")
           + (netzOffen.unbekannt > 0 ? `${netzOffen.offen > 0 ? " " : ""}${unb} noch keinem Netzbereich zugeordnet.` : "")}
-        linkHref={`/eegs/${eegId}/settings/kostenvergleich`}
+        linkHref={`/eegs/${eegId}/settings/kostenvergleich?reiter=netz`}
         linkLabel="Netzentgelte prüfen"
       />
     );

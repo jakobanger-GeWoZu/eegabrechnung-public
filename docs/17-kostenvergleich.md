@@ -13,7 +13,7 @@ Die EEG-Beträge stammen aus einem Probelauf der Abrechnung (wie „Offener Betr
 |-----|--------|
 | Mitgliedsseite › Karte „Kostenvergleich“ | Vergleich eines Mitglieds, eigener Vertrag des Mitglieds |
 | `/eegs/<id>/kostenvergleich` „Ersparnis der Gemeinschaft“ | Summe aller Mitglieder, Schwankungsbreite, Liste je Mitglied |
-| Einstellungen › System › Kostenvergleich | E-Control-Zugang, Referenzwerte, Regeln, Portal-Schalter |
+| Einstellungen › System › Kostenvergleich | Drei Reiter: „Übersicht“ (Stand heute je Baustein, Einrichtung in drei Schritten, Portal-Schalter), „Netz und Abgaben“ (Meldungen der Datenquelle, gespeicherte Netzwerte), „Lieferant und Einspeisung“ (E-Control-Abfrage mit einem Knopf „Übernehmen“, gespeicherte Lieferantenwerte, E-Control-Zugang) |
 | Mitgliederportal › Tab „Kosten“ | nur wenn eingeschaltet (Standard: aus) |
 
 ## Schwankungsbreite
@@ -30,7 +30,7 @@ Hat ein Mitglied seinen eigenen Vertrag eingetragen, kommt „Ihr eigener Vertra
 
 ## Referenzwerte
 
-Je EEG gibt es Zeilen mit „gültig ab“ (optional je Netzbetreiber): Netzentgelte, Abgaben, Lieferanten- und Einspeisepreis sowie die Marktwerte für die Schwankungsbreite. Gerechnet wird je Monat mit der neuesten Zeile, die zu diesem Monat schon gilt. Die Werte lassen sich von Hand pflegen oder aus dem E-Control-Tarifkalkulator vorschlagen.
+Je EEG gibt es Zeilen mit „gültig ab“ (optional je Netzbetreiber): Netzentgelte, Abgaben, Lieferanten- und Einspeisepreis sowie die Marktwerte für die Schwankungsbreite. Gerechnet wird je Monat mit der neuesten Zeile, die zu diesem Monat schon gilt. Netz und Abgaben kommen aus der Datenquelle (Reiter „Netz und Abgaben“), Lieferant und Einspeisung aus dem E-Control-Tarifkalkulator (Reiter „Lieferant und Einspeisung“). Beide Reiter haben einen kleinen Link „Eigene Werte eintragen“: Das Fenster ist mit den aktuell gültigen Werten vorbefüllt und speichert nur die Werte seines Reiters (`POST …/tarife` mit `nur: "netz"|"lieferant"`); die übrigen Werte einer Zeile mit demselben „gültig ab“ bleiben erhalten. Die Lieferantenwerte fragt der Reiter beim Öffnen selbst ab (PLZ aus der Adresse der EEG, je Browser und Tag zwischengespeichert, weil jeder Abruf für die Meldung an E-Control zählt); gibt es noch keine, gelten die ersten ab 1.1. des laufenden Jahres, sonst ab dem 1. des Monats.
 
 ## Netzentgelte aus der gemeinsamen Datenquelle
 
@@ -48,7 +48,7 @@ Die API lädt die Datenquelle alle 6 Stunden (`NETZENTGELTE_URL`, leer = Standar
 Gibt es neue Werte ab einem Stichtag, erscheint dort und auf dem EEG-Dashboard eine Meldung mit „bisher“ und „neu“ und dem Link zur Verordnung:
 
 - **Übernehmen** (nur in Kraft stehende Werte): schreibt Arbeitspreis, Netzverlust, Pauschale, Ermäßigung und Abgaben in die Referenzwerte ab dem Stichtag. Gibt es schon eine Zeile ab diesem Tag, ändern sich nur ihre Netzwerte; sonst entsteht eine neue Zeile mit den übrigen Werten (Lieferant, Abgaben, Einspeisung) der bis dahin gültigen Zeile. Wer wann übernommen hat, steht bei der Meldung.
-- **Eigene Werte eintragen**: füllt das Formular „Referenzwerte von Hand“ mit den neuen Werten vor. Nach dem Speichern gilt die Meldung als erledigt. So lassen sich auch Entwürfe vorab verwenden.
+- **Eigene Werte eintragen**: öffnet ein Fenster, vorbefüllt mit den neuen Werten. Nach dem Speichern gilt die Meldung als erledigt. So lassen sich auch Entwürfe vorab verwenden.
 - **Später**: blendet die Meldung 7 Tage aus, höchstens bis zum Stichtag.
 
 Ändert sich ein Wert oder wird ein Entwurf kundgemacht, kommt die Meldung neu. Meldungen für Zeiträume, für die die EEG schon spätere Referenzwerte hat, gelten als erfasst. Leistungspreise (ct/kW) werden angezeigt, aber nicht gerechnet, weil die Leistung je Mitglied fehlt.

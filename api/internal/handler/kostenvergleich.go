@@ -724,6 +724,48 @@ type kvTarifBody struct {
 	NetzReduktionPct *float64 `json:"netz_reduktion_pct"`
 	// Aus einem Vorschlag der Datenquelle vorbefüllt („Eigene Werte eintragen“).
 	NetzentgelteFingerprint string `json:"netzentgelte_fingerprint"`
+	// Nur: "lieferant" oder "netz" ändert nur diese Werte; die übrigen Werte einer bestehenden
+	// Zeile mit demselben Schlüssel bleiben erhalten (neue Zeile: übrige Werte 0). '' = ganze Zeile.
+	Nur string `json:"nur"`
+}
+
+// teilZeile übernimmt aus neu nur die Werte der Gruppe nur ("lieferant" oder "netz") in die
+// bestehende Zeile alt (nil = neue Zeile, übrige Werte 0 bzw. USt 20 %).
+func teilZeile(alt *repository.KVTarifZeile, neu repository.KVTarifZeile, nur string) repository.KVTarifZeile {
+	z := neu
+	if alt == nil {
+		t := kostenvergleich.Tarif{UStPct: neu.Tarif.UStPct}
+		if t.UStPct == 0 {
+			t.UStPct = 20
+		}
+		z.Tarif = t
+		z.NetzReduktionPct = nil
+		z.NetzQuelle = ""
+		if nur == "netz" {
+			z.LieferantName, z.ProduktName = "", ""
+		}
+	} else {
+		z.Tarif = alt.Tarif
+		z.Quelle, z.PLZ, z.LieferantName, z.ProduktName = alt.Quelle, alt.PLZ, alt.LieferantName, alt.ProduktName
+		z.NetzReduktionPct, z.NetzQuelle, z.AbgerufenAm, z.Rohdaten = alt.NetzReduktionPct, alt.NetzQuelle, alt.AbgerufenAm, alt.Rohdaten
+	}
+	n, t := neu.Tarif, &z.Tarif
+	switch nur {
+	case "lieferant":
+		t.LieferantCtKwh, t.LieferantGrundEur, t.EinspeiseCtKwh = n.LieferantCtKwh, n.LieferantGrundEur, n.EinspeiseCtKwh
+		t.MarktMinCtKwh, t.MarktMinGrundEur, t.MarktAvgCtKwh, t.MarktAvgGrundEur = n.MarktMinCtKwh, n.MarktMinGrundEur, n.MarktAvgCtKwh, n.MarktAvgGrundEur
+		t.MarktEinspMaxCtKwh, t.MarktEinspAvgCtKwh = n.MarktEinspMaxCtKwh, n.MarktEinspAvgCtKwh
+		z.LieferantName, z.ProduktName = neu.LieferantName, neu.ProduktName
+	case "netz":
+		t.NetzArbeitCtKwh, t.NetzVerlustCtKwh, t.NetzFixEurJahr = n.NetzArbeitCtKwh, n.NetzVerlustCtKwh, n.NetzFixEurJahr
+		t.ElAbgabeCtKwh, t.FoerderbeitragCtKwh, t.FoerderpauschaleEur = n.ElAbgabeCtKwh, n.FoerderbeitragCtKwh, n.FoerderpauschaleEur
+		t.WeitereCtKwh, t.WeitereEurJahr, t.SonstigeAbgabenPct, t.UStPct = n.WeitereCtKwh, n.WeitereEurJahr, n.SonstigeAbgabenPct, n.UStPct
+		z.NetzReduktionPct = neu.NetzReduktionPct
+		if alt != nil && alt.Quelle != "manuell" {
+			z.NetzQuelle = "manuell" // Netzwerte jetzt von Hand, auch in einer Zeile aus E-Control/Datenquelle
+		}
+	}
+	return z
 }
 
 func pruefeTarif(t kostenvergleich.Tarif) bool {
@@ -792,11 +834,34 @@ func (h *KostenvergleichHandler) PostTarif(w http.ResponseWriter, r *http.Reques
 		jsonError(w, "netz_reduktion_pct muss zwischen 0 und 100 liegen", http.StatusBadRequest)
 		return
 	}
-	z, err := h.repo.UpsertTarif(r.Context(), repository.KVTarifZeile{
+	neu := repository.KVTarifZeile{
 		EegID: eeg.ID, Netzbetreiber: nb, Netzbereich: body.Netzbereich, Netzebene: body.Netzebene, Tarifart: body.Tarifart, GueltigAb: body.GueltigAb, Quelle: "manuell", PLZ: strings.TrimSpace(body.PLZ),
 		LieferantName: strings.TrimSpace(body.LieferantName), ProduktName: strings.TrimSpace(body.ProduktName), Tarif: body.Tarif,
 		NetzReduktionPct: body.NetzReduktionPct,
-	})
+	}
+	switch body.Nur {
+	case "":
+	case "lieferant", "netz":
+		alle, err := h.repo.ListTarife(r.Context(), eeg.ID)
+		if err != nil {
+			slog.Error("kostenvergleich: tarife laden", "error", err)
+			jsonError(w, "failed to load", http.StatusInternalServerError)
+			return
+		}
+		var alt *repository.KVTarifZeile
+		for i := range alle {
+			a := alle[i]
+			if a.GueltigAb == neu.GueltigAb && a.Netzbetreiber == neu.Netzbetreiber && a.Netzbereich == neu.Netzbereich && a.Netzebene == neu.Netzebene && a.Tarifart == neu.Tarifart {
+				alt = &alle[i]
+				break
+			}
+		}
+		neu = teilZeile(alt, neu, body.Nur)
+	default:
+		jsonError(w, `nur: "", "lieferant" oder "netz"`, http.StatusBadRequest)
+		return
+	}
+	z, err := h.repo.UpsertTarif(r.Context(), neu)
 	if err != nil {
 		slog.Error("kostenvergleich: tarif speichern", "error", err)
 		jsonError(w, "failed to save", http.StatusInternalServerError)

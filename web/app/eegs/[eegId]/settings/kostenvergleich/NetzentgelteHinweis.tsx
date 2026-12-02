@@ -114,7 +114,7 @@ export default function NetzentgelteHinweis({ eegId, isAdmin, neuLaden, onGeaend
         Den Netzbereich erkennt das Tool an der Zählpunktnummer (Netzbetreiber).
       </p>
 
-      {!q.aktiv && <p className="mt-3 text-sm text-slate-600">Am Server abgeschaltet (NETZENTGELTE_URL=off). Werte unten von Hand eintragen.</p>}
+      {!q.aktiv && <p className="mt-3 text-sm text-slate-600">Am Server abgeschaltet (NETZENTGELTE_URL=off). Werte über „Eigene Werte eintragen“ erfassen.</p>}
       {q.aktiv && !q.version && (
         <p className="mt-3 rounded bg-amber-50 px-3 py-2 text-sm text-amber-800">
           Datenquelle noch nicht erreichbar{q.fehler ? ` (${q.fehler})` : ""}. Das Tool versucht es alle 6 Stunden erneut.
