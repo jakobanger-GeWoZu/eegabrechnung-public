@@ -16,6 +16,7 @@ import { getLoadPeakSettings, listPortalExtensions, updateLoadPeakSettings } fro
 import PortalExtensions from "./PortalExtensions";
 import InvoiceDesignPreview from "./InvoiceDesignPreview";
 import InvoiceEmailTextFields from "./InvoiceEmailTextFields";
+import EdaShareTypeField from "./EdaShareTypeField";
 import Link from "next/link";
 import { revalidatePath } from "next/cache";
 
@@ -392,6 +393,19 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
         <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg text-red-700">
           <p className="font-medium">Fehler</p>
           <p className="text-sm mt-1">{decodeURIComponent(errorParam)}</p>
+        </div>
+      )}
+
+      {edaShareType.selectable.length > 0 && edaShareType.share_type === "" && activeTab !== "eda" && (
+        <div className="mb-6 max-w-2xl p-4 bg-amber-50 border border-amber-200 rounded-lg text-amber-800">
+          <p className="font-medium">Bitte prüfen: lokale oder regionale EEG?</p>
+          <p className="text-sm mt-1">
+            Für diese EEG ist noch nicht festgelegt, ob sie lokal (RC_L) oder regional (RC_R) ist. Bis dahin wird sie
+            dem Netzbetreiber als regional gemeldet.{" "}
+            <Link href={tabHref("eda")} className="underline font-medium">
+              Jetzt im Tab EDA festlegen
+            </Link>
+          </p>
         </div>
       )}
 
@@ -1277,17 +1291,7 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
                 </p>
               </div>
               {edaShareType.selectable.length > 0 && (
-                <div>
-                  <label className={labelClass}>Gemeinschaftsart gegenüber dem Netzbetreiber (ECType)</label>
-                  <select name="eda_share_type" defaultValue={edaShareType.share_type} className={inputClass}>
-                    <option value="">Automatisch ({edaShareType.effective || "RC_R"})</option>
-                    <option value="RC_R">RC_R — regionale Energiegemeinschaft</option>
-                    <option value="RC_L">RC_L — lokale Energiegemeinschaft</option>
-                  </select>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Wird in der Teilnahmefaktor-Änderung als ECType gesendet. Standard ist RC_R; nur ändern, wenn der Netzbetreiber die Gemeinschaft als lokal führt.
-                  </p>
-                </div>
+                <EdaShareTypeField stored={edaShareType.share_type} inputClass={inputClass} labelClass={labelClass} />
               )}
             </div>
           </div>

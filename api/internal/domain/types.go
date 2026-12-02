@@ -1020,6 +1020,24 @@ func ValidShareTypeOverride(gemeinschaftTyp, override string) bool {
 	return gemeinschaftTyp == GemeinschaftEEG && (override == "RC_R" || override == "RC_L")
 }
 
+// NeedsShareTypeChoice reports whether a community of this type must be created
+// as local (RC_L) or regional (RC_R) EEG. Only an EEG: its ECType cannot be
+// derived from the type alone and is declared to the Netzbetreiber.
+func NeedsShareTypeChoice(gemeinschaftTyp string) bool {
+	return gemeinschaftTyp == GemeinschaftEEG
+}
+
+// ValidInitialShareType reports whether shareType may be given when a community
+// of this type is created: an EEG needs RC_L or RC_R (no automatic default, so a
+// local EEG is never silently declared as regional); every other type needs "",
+// its ECType follows from the type (ShareTypeFor).
+func ValidInitialShareType(gemeinschaftTyp, shareType string) bool {
+	if NeedsShareTypeChoice(gemeinschaftTyp) {
+		return shareType == "RC_R" || shareType == "RC_L"
+	}
+	return shareType == ""
+}
+
 // ValidGemeinschaftTyp reports whether typ is a known Gemeinschaftstyp.
 func ValidGemeinschaftTyp(typ string) bool {
 	_, ok := MarktpartnerPrefix(typ)
