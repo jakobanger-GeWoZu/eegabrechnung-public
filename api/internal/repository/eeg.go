@@ -186,7 +186,9 @@ func (r *EEGRepository) scanEEG(row interface{ Scan(...any) error }, e *domain.E
 	return nil
 }
 
-func (r *EEGRepository) Create(ctx context.Context, eeg *domain.EEG) error {
+// Create inserts a new EEG. shareType is stored in eegs.eda_share_type (RC_L/RC_R
+// for an EEG, "" for every other type; the handler validates it).
+func (r *EEGRepository) Create(ctx context.Context, eeg *domain.EEG, shareType string) error {
 	q := `INSERT INTO eegs
 	        (organization_id, gemeinschaft_id, gemeinschaft_typ, netzbetreiber, name, display_name, energy_price, producer_price,
 	         use_vat, vat_pct, meter_fee_eur, free_kwh, discount_pct,
@@ -200,8 +202,8 @@ func (r *EEGRepository) Create(ctx context.Context, eeg *domain.EEG) error {
 	         invoice_payment_notice_mode, eda_dis_model, fee_billing_mode,
 	         eda_transition_date, gruendungsdatum, strasse, plz, ort, uid_nummer,
 	         onboarding_contract_text, datev_consultant_nr, datev_client_nr,
-	         servicegebuehr_bezug_ct_kwh, servicegebuehr_einspeisung_ct_kwh)
-	      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45)
+	         servicegebuehr_bezug_ct_kwh, servicegebuehr_einspeisung_ct_kwh, eda_share_type)
+	      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46)
 	      RETURNING id, created_at`
 	if eeg.BillingPeriod == "" {
 		eeg.BillingPeriod = "monthly"
@@ -246,7 +248,7 @@ func (r *EEGRepository) Create(ctx context.Context, eeg *domain.EEG) error {
 		eeg.InvoicePaymentNoticeMode, eeg.EdaDisModel, eeg.FeeBillingMode,
 		eeg.EdaTransitionDate, eeg.Gruendungsdatum, eeg.Strasse, eeg.Plz, eeg.Ort, eeg.UidNummer,
 		eeg.OnboardingContractText, eeg.DatevConsultantNr, eeg.DatevClientNr,
-		eeg.ServicegebuehrBezugCtKwh, eeg.ServicegebuehrEinspeisungCtKwh,
+		eeg.ServicegebuehrBezugCtKwh, eeg.ServicegebuehrEinspeisungCtKwh, shareType,
 	).Scan(&eeg.ID, &eeg.CreatedAt)
 }
 
