@@ -67,6 +67,11 @@ async function api(path: string, init?: RequestInit) {
 const n = (s: string) => Number(s.replace(",", "."));
 const inp = "mt-1 w-full rounded border border-slate-300 px-2 py-1 text-sm";
 
+// Netzwerte einer Zeile stammen nur aus dem E-Control-Tarifkalkulator (Kontrollwert, kein Rechenwert).
+function netzNurEC(z: { quelle: string; netz_quelle: string }) {
+  return z.netz_quelle === "econtrol" || (z.quelle === "econtrol" && !z.netz_quelle);
+}
+
 export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { eegId: string; plz: string; isAdmin: boolean }) {
   const base = `/api/eegs/${eegId}/kostenvergleich`;
   const [d, setD] = useState<Einstellungen | null>(null);
@@ -260,6 +265,7 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
             {vs && (
               <div className="mt-4 space-y-4 text-sm">
                 <p className="text-slate-700">Netzgebiet: <strong>{vs.gewaehlt.name}</strong></p>
+                <p className="text-xs text-slate-500">Übernommen werden Lieferant, Einspeisung und Marktwerte. Netzentgelte und Abgaben unten sind nur ein Kontrollwert (Netzebene 7, heute): Gerechnet wird mit den Netzentgelten aus der Datenquelle (oben) oder von Hand; nur wenn es davon noch keine gibt, behelfsweise mit diesen.</p>
                 <table className="w-full text-sm">
                   <tbody className="divide-y divide-slate-100">
                     <tr><td className="py-1">Netznutzungsentgelt, Arbeitspreis</td><td className="text-right">{ct(vs.netz_abgaben.netz_arbeit_ct_kwh)}</td></tr>
@@ -334,9 +340,11 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
                     </td>
                     <td title={z.netz_quelle || undefined}>
                       {z.quelle === "econtrol" ? `E-Control${z.plz ? ` (PLZ ${z.plz})` : ""}` : z.quelle === "netzentgelte" ? "Datenquelle Netzentgelte" : "von Hand"}
-                      {z.netz_quelle && z.quelle !== "netzentgelte" && <span className="block text-xs text-slate-500">Netz: Datenquelle</span>}
+                      {netzNurEC(z)
+                        ? <span className="block text-xs text-amber-700">Netz: nur Kontrollwert</span>
+                        : z.netz_quelle && z.quelle !== "netzentgelte" && <span className="block text-xs text-slate-500">Netz: {z.netz_quelle === "manuell" ? "von Hand" : "Datenquelle"}</span>}
                     </td>
-                    <td className="text-right">{ct(z.tarif.netz_arbeit_ct_kwh)}</td>
+                    <td className={`text-right ${netzNurEC(z) ? "text-slate-400" : ""}`} title={netzNurEC(z) ? "Wert aus dem Tarifkalkulator; gerechnet wird mit den Netzentgelten aus der Datenquelle bzw. von Hand" : undefined}>{ct(z.tarif.netz_arbeit_ct_kwh)}</td>
                     <td className="text-right">{z.netz_reduktion_pct == null ? <span className="text-slate-400">Regel</span> : `${String(z.netz_reduktion_pct).replace(".", ",")} %`}</td>
                     <td className="text-right" title={`${z.lieferant_name} ${z.produkt_name}`}>{ct(z.tarif.lieferant_ct_kwh)}</td>
                     <td className="text-right">{ct(z.tarif.einspeise_ct_kwh)}</td>

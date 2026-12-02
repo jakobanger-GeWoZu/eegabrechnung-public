@@ -91,6 +91,44 @@ func tarifFuerMonat(tarife []repository.KVTarifZeile, m kvMitgliedNetz, monatsbe
 
 // netzZeileFuer: die Zeile ohne Netzbetreiber, die am Tag für den Geltungsbereich gilt
 // (genau dieser, sonst Vorgabe des Netzbereichs, sonst allgemein).
+// netzAutoritativ: Die Netzwerte und Abgaben der Zeile gelten. Nicht so bei Werten aus
+// dem E-Control-Tarifkalkulator (nur heute, nur Netzebene 7, aus Jahressummen
+// zurückgerechnet): Die dienen nur als Notbehelf, solange keine Zeile aus der
+// Datenquelle oder von Hand existiert. Alte E-Control-Zeilen haben netz_quelle ''.
+func netzAutoritativ(z repository.KVTarifZeile) bool {
+	if z.NetzQuelle == kvNetzQuelleEControl {
+		return false
+	}
+	return !(z.Quelle == "econtrol" && z.NetzQuelle == "")
+}
+
+const kvNetzQuelleEControl = "econtrol"
+
+// tarifMitNetz: wie tarifFuerMonat, aber Netzwerte, EEG-Ermäßigung und Abgaben stammen
+// aus der passendsten Zeile mit gültigen Netzwerten (Datenquelle oder von Hand), Lieferant,
+// Einspeisung und Markt aus der passendsten Zeile überhaupt. ecNetz = es gibt keine solche
+// Zeile und gerechnet wird mit den Netzwerten aus dem Tarifkalkulator.
+func tarifMitNetz(tarife []repository.KVTarifZeile, m kvMitgliedNetz, tag string) (z *repository.KVTarifZeile, ecNetz bool) {
+	r := tarifFuerMonat(tarife, m, tag)
+	if r == nil || netzAutoritativ(*r) {
+		return r, false
+	}
+	n := tarifFuerMonat(slices.DeleteFunc(slices.Clone(tarife), func(t repository.KVTarifZeile) bool { return !netzAutoritativ(t) }), m, tag)
+	if n == nil {
+		return r, true
+	}
+	c := *r
+	c.Tarif.NetzArbeitCtKwh, c.Tarif.NetzVerlustCtKwh, c.Tarif.NetzFixEurJahr = n.Tarif.NetzArbeitCtKwh, n.Tarif.NetzVerlustCtKwh, n.Tarif.NetzFixEurJahr
+	c.Tarif.ElAbgabeCtKwh, c.Tarif.FoerderbeitragCtKwh, c.Tarif.FoerderpauschaleEur = n.Tarif.ElAbgabeCtKwh, n.Tarif.FoerderbeitragCtKwh, n.Tarif.FoerderpauschaleEur
+	c.NetzReduktionPct, c.NetzQuelle = n.NetzReduktionPct, n.NetzQuelle
+	if c.NetzQuelle == "" {
+		c.NetzQuelle = n.Quelle
+	}
+	// Geltungsbereich der Netzwerte (für Hinweise und die Zuordnung je Netzbereich).
+	c.Netzbetreiber, c.Netzbereich, c.Netzebene, c.Tarifart = n.Netzbetreiber, n.Netzbereich, n.Netzebene, n.Tarifart
+	return &c, false
+}
+
 func netzZeileFuer(tarife []repository.KVTarifZeile, s kvScope, tag string) *repository.KVTarifZeile {
 	m := kvMitgliedNetz{}
 	if s.Bereich != "" {
@@ -99,7 +137,8 @@ func netzZeileFuer(tarife []repository.KVTarifZeile, s kvScope, tag string) *rep
 	if s.genau() {
 		m.Genau = &s
 	}
-	return tarifFuerMonat(tarife, m, tag)
+	z, _ := tarifMitNetz(tarife, m, tag)
+	return z
 }
 
 // kvNetzKontext: Datenquelle, Zuordnungen und Zählpunkte einer EEG.
@@ -290,7 +329,7 @@ func (k *kvNetzKontext) mitglied(memberID uuid.UUID, nb []string, tarife []repos
 			itoa(g.a.Netzebene)+" (erster Bezugs-Zählpunkt).")
 	}
 	if g.b != k.hauptBereich && !slices.ContainsFunc(tarife, func(t repository.KVTarifZeile) bool {
-		return t.Netzbereich == g.b || (t.Netzbetreiber != "" && slices.Contains(nb, t.Netzbetreiber))
+		return netzAutoritativ(t) && (t.Netzbereich == g.b || (t.Netzbetreiber != "" && slices.Contains(nb, t.Netzbetreiber)))
 	}) {
 		hinweise = append(hinweise, "Für den Netzbereich "+netzentgelte.BereichLabel(g.b)+
 			" sind noch keine Netzentgelte übernommen: gerechnet mit den allgemeinen Werten ("+

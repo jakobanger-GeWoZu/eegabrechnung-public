@@ -68,6 +68,8 @@ Die Ermäßigung auf den Netz-Arbeitspreis steht damit je Zeile der Referenzwert
 
 Auf Knopfdruck („Vorschlag holen“) für die PLZ der EEG: Netzbetreiber, zwei Tarifvergleiche (3.500 und 2.000 kWh, daraus Netz und Abgaben in ct/kWh und €/Jahr) und die Einspeisetarife. Die Werte werden gespeichert; der Vergleich selbst ruft die Schnittstelle nicht auf. Jeder Aufruf wird je Organisation und Monat gezählt; die Einstellungsseite zeigt die Summen je Quartal.
 
+**Aufgabenteilung:** Aus dem Tarifkalkulator kommen Lieferant, Einspeisung und Marktwerte. Netzentgelte, Abgaben und EEG-Ermäßigung kommen aus der Datenquelle „netzentgelte-at“ (oder von Hand), weil der Tarifkalkulator nur den heutigen Stand, nur Netzebene 7 und nur Jahressummen liefert. Die Netzwerte aus dem Tarifkalkulator werden gespeichert (`netz_quelle = 'econtrol'`), aber nur als Kontrollwert angezeigt; gerechnet wird mit der passendsten Zeile mit Netzwerten aus der Datenquelle oder von Hand. Nur wenn es keine solche Zeile gibt, rechnet der Vergleich behelfsweise mit den Tarifkalkulator-Werten und zeigt einen Hinweis. Hat die Zeile am selben Tag schon Netzwerte aus der Datenquelle, bleiben sie beim Abruf erhalten.
+
 ### Pflichten laut Nutzungsbedingungen (Stand 25.03.2026)
 
 - Vor der Freischaltung für Mitglieder die Darstellung von E-Control abnehmen lassen (Portal-Tab erst danach einschalten).

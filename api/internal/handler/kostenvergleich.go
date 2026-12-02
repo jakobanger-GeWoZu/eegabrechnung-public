@@ -333,7 +333,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		mengen[r.Period] = r
 	}
 
-	richtwertFehlt, einspeiseFehlt, tarifFehlt := false, false, false
+	richtwertFehlt, einspeiseFehlt, tarifFehlt, netzAusEControl := false, false, false, false
 	ermaessigungen := []float64{} // je Monat verwendete Ermäßigung, ohne Doppelte
 	varSumme := map[string]kostenvergleich.Ergebnis{}
 	varFehlt := map[string]bool{}
@@ -391,7 +391,10 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		}
 
 		km := kvMonat{Monat: key, Von: mVon.Format("2006-01-02"), Bis: mBis.Format("2006-01-02"), Mengen: mg, EEG: eegBetr}
-		tz := tarifFuerMonat(tarife, mnetz, m.Format("2006-01-02"))
+		tz, ecNetz := tarifMitNetz(tarife, mnetz, m.Format("2006-01-02"))
+		if ecNetz {
+			netzAusEControl = true
+		}
 		if tz == nil {
 			tarifFehlt = true
 			resp.Monate = append(resp.Monate, km)
@@ -463,7 +466,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	// Annahmen für die Anzeige: Richtwert des neuesten verwendeten Tarifs.
 	var ref *repository.KVTarifZeile
 	if n := len(resp.Monate); n > 0 {
-		ref = tarifFuerMonat(tarife, mnetz, resp.Monate[n-1].Monat+"-01")
+		ref, _ = tarifMitNetz(tarife, mnetz, resp.Monate[n-1].Monat+"-01")
 	}
 	resp.Lieferant = kvAnnahmeLieferant{Quelle: "fehlt"}
 	if vertrag.LieferantCtKwh != nil {
@@ -495,6 +498,9 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		}
 		resp.Hinweise = append(resp.Hinweise, "Die Ermäßigung auf den Netz-Arbeitspreis ändert sich im Zeitraum ("+strings.Join(txt, ", ")+
 			"); jeder Monat ist mit seinem Wert gerechnet.")
+	}
+	if netzAusEControl {
+		resp.Hinweise = append(resp.Hinweise, "Netzentgelte und Abgaben stammen für einzelne Monate nur aus dem E-Control-Tarifkalkulator (Näherung, Netzebene 7). Bitte unter Einstellungen › Kostenvergleich die Netzentgelte aus der Datenquelle übernehmen.")
 	}
 	if tarifFehlt {
 		resp.Hinweise = append(resp.Hinweise, "Für einzelne Monate fehlen Netz- und Abgabenwerte (Referenzwerte der EEG); diese Monate sind nicht gerechnet.")

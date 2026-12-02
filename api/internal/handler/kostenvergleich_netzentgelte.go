@@ -465,7 +465,7 @@ func (h *KostenvergleichHandler) fuellePakete(nb *kvNetzBereich, d netzentgelte.
 			// einen früheren Zeitraum nicht ab: Wer 2027 zuerst übernimmt, bekommt 2026
 			// trotzdem angeboten (Kostenvergleich für vergangene Jahre).
 			for _, z := range tarife {
-				if z.Netzbetreiber == "" && scopeVon(z) == scope && z.GueltigAb > p.GueltigAb && z.GueltigAb < naechster {
+				if z.Netzbetreiber == "" && netzAutoritativ(z) && scopeVon(z) == scope && z.GueltigAb > p.GueltigAb && z.GueltigAb < naechster {
 					kp.Zustand = "abgedeckt"
 					break
 				}

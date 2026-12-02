@@ -198,7 +198,28 @@ func (h *KostenvergleichHandler) PostEControl(w http.ResponseWriter, r *http.Req
 		MarktAvgCtKwh: v.Markt.AvgCtKwh, MarktAvgGrundEur: v.Markt.AvgGrundEurJahr,
 		MarktEinspMaxCtKwh: v.MarktEinspMaxCtKwh, MarktEinspAvgCtKwh: v.MarktEinspAvgCtKwh,
 	}
-	z := repository.KVTarifZeile{EegID: eeg.ID, Netzbetreiber: nb, GueltigAb: body.GueltigAb, Quelle: "econtrol", PLZ: v.PLZ}
+	// Netzwerte und Abgaben aus dem Tarifkalkulator gelten nur als Notbehelf (netz_quelle
+	// „econtrol“). Hat die Zeile ab diesem Tag schon Netzwerte aus der Datenquelle oder von
+	// Hand, bleiben diese erhalten; der Abruf setzt dann nur Lieferant, Einspeisung und Markt.
+	z := repository.KVTarifZeile{EegID: eeg.ID, Netzbetreiber: nb, GueltigAb: body.GueltigAb, Quelle: "econtrol", PLZ: v.PLZ, NetzQuelle: kvNetzQuelleEControl}
+	if alle, err := h.repo.ListTarife(r.Context(), eeg.ID); err != nil {
+		slog.Error("kostenvergleich: e-control tarife lesen", "error", err)
+		jsonError(w, "failed to load", http.StatusInternalServerError)
+		return
+	} else {
+		for _, b := range alle {
+			if b.Netzbetreiber == nb && b.Netzbereich == "" && b.Netzebene == 0 && b.Tarifart == "" && b.GueltigAb == body.GueltigAb && netzAutoritativ(b) {
+				t.NetzArbeitCtKwh, t.NetzVerlustCtKwh, t.NetzFixEurJahr = b.Tarif.NetzArbeitCtKwh, b.Tarif.NetzVerlustCtKwh, b.Tarif.NetzFixEurJahr
+				t.ElAbgabeCtKwh, t.FoerderbeitragCtKwh, t.FoerderpauschaleEur = b.Tarif.ElAbgabeCtKwh, b.Tarif.FoerderbeitragCtKwh, b.Tarif.FoerderpauschaleEur
+				t.WeitereCtKwh, t.WeitereEurJahr, t.SonstigeAbgabenPct, t.UStPct = b.Tarif.WeitereCtKwh, b.Tarif.WeitereEurJahr, b.Tarif.SonstigeAbgabenPct, b.Tarif.UStPct
+				z.NetzReduktionPct, z.NetzQuelle = b.NetzReduktionPct, b.NetzQuelle
+				if z.NetzQuelle == "" {
+					z.NetzQuelle = b.Quelle
+				}
+				break
+			}
+		}
+	}
 	if bezug != nil {
 		t.LieferantCtKwh, t.LieferantGrundEur = bezug.CtKwh, bezug.GrundEurJahr
 		z.LieferantName, z.ProduktName = bezug.Marke, bezug.Name
