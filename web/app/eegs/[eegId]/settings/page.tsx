@@ -1842,26 +1842,6 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
         <>
           <BackupRestoreSection eegId={eegId} eegName={eeg.name} displayName={eeg.display_name} />
 
-          {/* Kostenvergleich mit und ohne EEG */}
-          <div className="mt-8 p-6 bg-white rounded-xl border border-slate-200">
-            <h3 className="text-base font-semibold text-slate-900 mb-1">Kostenvergleich mit und ohne EEG</h3>
-            <p className="text-sm text-slate-500 mb-4">
-              Netzentgelte, Abgaben und Richtwerte (E-Control-Tarifkalkulator oder von Hand) sowie der Schalter für den Portal-Tab „Kosten“.
-            </p>
-            <Link
-              href={`/eegs/${eegId}/settings/kostenvergleich`}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-slate-800 text-white text-sm font-medium rounded-lg hover:bg-slate-700 transition-colors"
-            >
-              Kostenvergleich einrichten
-            </Link>
-            <Link
-              href={`/eegs/${eegId}/kostenvergleich`}
-              className="ml-2 inline-flex items-center gap-2 px-4 py-2 border border-slate-300 text-slate-700 text-sm font-medium rounded-lg hover:bg-slate-50 transition-colors"
-            >
-              Ersparnis der Gemeinschaft
-            </Link>
-          </div>
-
           {/* Email log link */}
           <div className="mt-8 p-6 bg-white rounded-xl border border-slate-200">
             <h3 className="text-base font-semibold text-slate-900 mb-1">E-Mail-Protokoll</h3>

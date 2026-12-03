@@ -16,7 +16,6 @@ const MONTHS = ["Jan","Feb","Mär","Apr","Mai","Jun","Jul","Aug","Sep","Okt","No
 
 // Tab „Lastspitze“ (nur, wenn die EEG ihn zeigt und das Mitglied einen Verbrauchs-Zählpunkt hat).
 const PortalLoadPeak = dynamic(() => import("./PortalLoadPeak"), { ssr: false });
-const PortalKosten = dynamic(() => import("./PortalKosten"), { ssr: false });
 const PortalExtensionFrame = dynamic(() => import("./PortalExtensionFrame"), { ssr: false });
 const PortalAppConnect = dynamic(() => import("./PortalAppConnect"), { ssr: false });
 
@@ -154,15 +153,13 @@ interface Props {
   extensions?: PortalExtensionTab[];
   // App-Schnittstelle Stufe 1: tab "App verbinden" (APP_INTERFACE_ENABLED). Default off.
   appConnectEnabled?: boolean;
-  // Kostenvergleich mit und ohne EEG: Tab „Kosten“ (eegs.kostenvergleich_portal_enabled). Default off.
-  kostenvergleichEnabled?: boolean;
 }
 
 type PortalTab =
-  | "energy" | "community" | "lastspitze" | "kosten" | "invoices" | "downloads" | "zaehlpunkte" | "werben" | "app" | "profil"
+  | "energy" | "community" | "lastspitze" | "invoices" | "downloads" | "zaehlpunkte" | "werben" | "app" | "profil"
   | `ext:${string}`;
 
-export default function PortalDashboardClient({ member, eeg, invoices, documents, meterPoints, showFullEnergy, showCommunityStats, hasPassword, referral, loadPeaksEnabled = false, loadPeakInfoUrl = "", extensions = [], appConnectEnabled = false, kostenvergleichEnabled = false }: Props) {
+export default function PortalDashboardClient({ member, eeg, invoices, documents, meterPoints, showFullEnergy, showCommunityStats, hasPassword, referral, loadPeaksEnabled = false, loadPeakInfoUrl = "", extensions = [], appConnectEnabled = false }: Props) {
   const [activeTab, setActiveTab] = useState<PortalTab>("energy");
   const activeExtension = activeTab.startsWith("ext:")
     ? extensions.find((x) => `ext:${x.id}` === activeTab) ?? null
@@ -547,16 +544,6 @@ export default function PortalDashboardClient({ member, eeg, invoices, documents
               Lastspitze
             </button>
           )}
-          {kostenvergleichEnabled && (
-            <button
-              onClick={() => setActiveTab("kosten")}
-              className={`px-4 py-1.5 text-sm font-medium rounded-md transition-colors ${
-                activeTab === "kosten" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              Kosten
-            </button>
-          )}
           <button
             onClick={() => setActiveTab("invoices")}
             className={`px-4 py-1.5 text-sm font-medium rounded-md transition-colors ${
@@ -795,7 +782,6 @@ export default function PortalDashboardClient({ member, eeg, invoices, documents
 
         {/* Lastspitze Tab */}
         {activeTab === "lastspitze" && showLoadPeak && <PortalLoadPeak infoUrl={loadPeakInfoUrl} />}
-        {activeTab === "kosten" && kostenvergleichEnabled && <PortalKosten />}
 
         {activeExtension && <PortalExtensionFrame key={activeExtension.id} extension={activeExtension} />}
 
