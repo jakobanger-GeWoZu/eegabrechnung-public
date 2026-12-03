@@ -1,5 +1,7 @@
 # eegabrechnung — Claude Instructions
 
+> **Fork-Regel (nur dieser Fork, nicht ans Original geben):** Vor jeder Arbeit am Code `ARBEITSWEISE.md` lesen – jede neue Idee = eigener Zweig ab `lutzerb/main`, PR in Jakobs `main`, Basis oben im PR nennen, nie Force-Push auf `main`.
+
 ## Project Overview
 Austrian EEG (Energiegemeinschaft) billing platform.
 
