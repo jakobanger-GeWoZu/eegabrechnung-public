@@ -1,0 +1,10 @@
+DROP TABLE IF EXISTS kostenvergleich_netz_entscheidungen;
+DELETE FROM kostenvergleich_tarife WHERE quelle = 'netzentgelte';
+ALTER TABLE kostenvergleich_tarife DROP CONSTRAINT IF EXISTS kostenvergleich_tarife_quelle_chk;
+ALTER TABLE kostenvergleich_tarife ADD CONSTRAINT kostenvergleich_tarife_quelle_chk CHECK (quelle IN ('econtrol', 'manuell'));
+ALTER TABLE kostenvergleich_tarife DROP COLUMN IF EXISTS netz_quelle;
+ALTER TABLE kostenvergleich_tarife DROP COLUMN IF EXISTS netz_reduktion_pct;
+ALTER TABLE eegs DROP COLUMN IF EXISTS kostenvergleich_netz_tarifart;
+ALTER TABLE eegs DROP COLUMN IF EXISTS kostenvergleich_netzebene;
+ALTER TABLE eegs DROP COLUMN IF EXISTS kostenvergleich_netzbereich;
+DROP TABLE IF EXISTS netzentgelte_stand;

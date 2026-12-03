@@ -403,6 +403,7 @@ Ausführlichere Dokumentation liegt unter `docs/`, unter anderem:
 - [SEPA](docs/10-sepa.md)
 - [EDA](docs/11-eda.md)
 - [Mitgliederportal](docs/13-mitgliederportal.md)
+- [Kostenvergleich mit und ohne EEG](docs/17-kostenvergleich.md)
 
 ## Tests
 

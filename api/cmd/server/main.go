@@ -40,6 +40,7 @@ import (
 	"github.com/lutzerb/eegabrechnung/internal/handler"
 	"github.com/lutzerb/eegabrechnung/internal/mailqueue"
 	apimiddleware "github.com/lutzerb/eegabrechnung/internal/middleware"
+	"github.com/lutzerb/eegabrechnung/internal/netzentgelte"
 	"github.com/lutzerb/eegabrechnung/internal/repository"
 	httpSwagger "github.com/swaggo/http-swagger/v2"
 )
@@ -155,6 +156,13 @@ func main() {
 	portalRepo := repository.NewMemberPortalRepository(pool)
 	portalHandler := handler.NewMemberPortalHandler(portalRepo, memberRepo, meterPointRepo, participationRepo, readingRepo, invoiceRepo, eegRepo, orgRepo, edaProcessRepo, jobRepo, emailLogRepo, reportRepo)
 	portalHandler.SetBillingService(billingSvc)
+	// Kostenvergleich mit und ohne EEG (handler/kostenvergleich.go).
+	kostenvergleichHandler := handler.NewKostenvergleichHandler(repository.NewKostenvergleichRepository(pool), eegRepo, memberRepo, readingRepo, billingSvc, portalHandler, encKey, econtrolEnvZugang())
+	// Netzentgelte aus der gemeinsamen Datenquelle (NETZENTGELTE_URL, „off“ = aus).
+	if u := getEnv("NETZENTGELTE_URL", netzentgelte.StandardURL); u != "off" {
+		kostenvergleichHandler.SetNetzentgelteQuelle(u, &http.Client{Timeout: 30 * time.Second})
+		go kostenvergleichHandler.RunNetzentgelte(ctx)
+	}
 	// App-Schnittstelle Stufe 1, Tab „App verbinden“ (Standard: aus).
 	appConnectCfg, appConnectErr := handler.LoadAppConnectConfig(os.Getenv)
 	if appConnectErr != nil {
@@ -280,6 +288,10 @@ func main() {
 	r.Get("/api/v1/public/portal/referral", portalHandler.GetReferral)
 	// Open balance since the member's last invoice (Mindestbetrag je Rechnung).
 	r.Get("/api/v1/public/portal/open-balance", portalHandler.GetOpenBalance)
+	// Kostenvergleich mit und ohne EEG (Tab „Kosten“, nur mit eegs.kostenvergleich_portal_enabled).
+	r.Get("/api/v1/public/portal/kostenvergleich/settings", kostenvergleichHandler.PortalSettings)
+	r.Get("/api/v1/public/portal/kostenvergleich", kostenvergleichHandler.PortalGet)
+	r.Put("/api/v1/public/portal/kostenvergleich/vertrag", kostenvergleichHandler.PortalPutVertrag)
 	// Portal-Erweiterungen: freigegebene Tabs und kurzlebiges Mitglieds-Token für die eingebettete Seite.
 	r.Get("/api/v1/public/portal/extensions", portalHandler.GetPortalExtensions)
 	r.Post("/api/v1/public/portal/extensions/{extensionID}/token", portalHandler.PostPortalExtensionToken)
@@ -455,6 +467,28 @@ func main() {
 		// Schalter für den Portal-Tab „Lastspitze“.
 		r.Get("/eegs/{eegID}/load-peaks/settings", eegHandler.GetLoadPeakSettings)
 		r.Put("/eegs/{eegID}/load-peaks/settings", eegHandler.PutLoadPeakSettings)
+		// Kostenvergleich mit und ohne EEG: Einstellungen, Referenzwerte, Karte je Mitglied.
+		r.Get("/eegs/{eegID}/kostenvergleich/einstellungen", kostenvergleichHandler.GetEinstellungen)
+		r.Put("/eegs/{eegID}/kostenvergleich/einstellungen", kostenvergleichHandler.PutEinstellungen)
+		r.Post("/eegs/{eegID}/kostenvergleich/tarife", kostenvergleichHandler.PostTarif)
+		r.Delete("/eegs/{eegID}/kostenvergleich/tarife/{tarifID}", kostenvergleichHandler.DeleteTarif)
+		r.Get("/eegs/{eegID}/kostenvergleich/econtrol", kostenvergleichHandler.GetEControl)
+		r.Post("/eegs/{eegID}/kostenvergleich/econtrol", kostenvergleichHandler.PostEControl)
+		r.Get("/eegs/{eegID}/kostenvergleich/gesamt", kostenvergleichHandler.GetGesamt)
+		r.Get("/eegs/{eegID}/kostenvergleich/econtrol-zugang", kostenvergleichHandler.GetEControlZugang)
+		r.Put("/eegs/{eegID}/kostenvergleich/econtrol-zugang", kostenvergleichHandler.PutEControlZugang)
+		r.Get("/eegs/{eegID}/kostenvergleich/netzentgelte", kostenvergleichHandler.GetNetzentgelte)
+		r.Put("/eegs/{eegID}/kostenvergleich/netzentgelte/auswahl", kostenvergleichHandler.PutNetzAuswahl)
+		r.Put("/eegs/{eegID}/kostenvergleich/netzentgelte/netzbetreiber", kostenvergleichHandler.PutNetzbetreiberZuordnung)
+		r.Post("/eegs/{eegID}/kostenvergleich/netzentgelte/aktualisieren", kostenvergleichHandler.PostNetzAktualisieren)
+		r.Post("/eegs/{eegID}/kostenvergleich/netzentgelte/{fingerprint}/uebernehmen", kostenvergleichHandler.PostNetzUebernehmen)
+		r.Post("/eegs/{eegID}/kostenvergleich/netzentgelte/{fingerprint}/spaeter", kostenvergleichHandler.PostNetzSpaeter)
+		r.Delete("/eegs/{eegID}/kostenvergleich/econtrol-zugang", kostenvergleichHandler.DeleteEControlZugang)
+		r.Post("/eegs/{eegID}/kostenvergleich/econtrol-zugang/pruefen", kostenvergleichHandler.PruefeEControlZugang)
+		r.Get("/eegs/{eegID}/members/{memberID}/kostenvergleich", kostenvergleichHandler.GetMemberKostenvergleich)
+		r.Put("/eegs/{eegID}/members/{memberID}/kostenvergleich/vertrag", kostenvergleichHandler.PutMemberVertrag)
+		r.Get("/eegs/{eegID}/members/{memberID}/kostenvergleich/zaehlpunkte", kostenvergleichHandler.GetMemberZPNetz)
+		r.Put("/eegs/{eegID}/members/{memberID}/kostenvergleich/zaehlpunkte", kostenvergleichHandler.PutMemberZPNetz)
 		// Portal-Erweiterungen: zusätzliche Tabs im Mitgliederportal (Liste ohne Schlüssel;
 		// Anlegen, Ändern, Schlüssel erneuern und Löschen nur für Admins).
 		r.Get("/eegs/{eegID}/portal-extensions", eegHandler.ListPortalExtensions)
