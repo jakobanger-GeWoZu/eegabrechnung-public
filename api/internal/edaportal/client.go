@@ -1,0 +1,487 @@
+package edaportal
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Fehlerarten. Die Meldungen sind für die Oberfläche gedacht und enthalten nie Token,
+// Passwort, Mailadresse oder Zählpunkte.
+var (
+	// ErrAnmeldung: E-Mail-Adresse oder Passwort werden vom Portal abgelehnt.
+	ErrAnmeldung = errors.New("Das EDA-Portal lehnt die Anmeldung ab. Bitte E-Mail-Adresse und Passwort prüfen.")
+	// ErrKeinZugriff: angemeldet, aber ohne Berechtigung für diese Gemeinschaft.
+	ErrKeinZugriff = errors.New("Das Portal-Konto hat keinen Zugriff auf diese Gemeinschaft.")
+	// ErrNichtGefunden: Portal-ID unbekannt.
+	ErrNichtGefunden = errors.New("Das EDA-Portal kennt diese Gemeinschaft nicht. Bitte RC-Nummer bzw. Portal-ID prüfen.")
+	// ErrPortalGeaendert: Antwort hat ein unerwartetes Format, oder das Portal leitet weiter.
+	ErrPortalGeaendert = errors.New("Das EDA-Portal antwortet anders als erwartet (vermutlich hat sich das Portal geändert). Bitte die Energiedaten vorerst als Excel-Datei importieren.")
+	// ErrStoerung: Portal nicht erreichbar, überlastet (429/5xx) oder Zeitüberschreitung.
+	ErrStoerung = errors.New("Das EDA-Portal ist gerade nicht erreichbar. Bitte später erneut versuchen.")
+)
+
+// Client spricht die interne Web-API des Portals. Nicht nebenläufig verwenden.
+type Client struct {
+	LoginBasis string
+	APIBasis   string
+	HTTP       *http.Client
+	// Pause zwischen zwei Aufrufen; 0 nur in Tests.
+	Pause time.Duration
+
+	email, passwort string
+	token           string
+	letzterAufruf   time.Time
+}
+
+// NewClient legt einen Client für das echte Portal an.
+func NewClient(email, passwort string) *Client {
+	return &Client{
+		LoginBasis: LoginBasis,
+		APIBasis:   APIBasis,
+		HTTP:       NeuerHTTPClient(),
+		Pause:      Pause,
+		email:      strings.ToLower(strings.TrimSpace(email)),
+		passwort:   passwort,
+	}
+}
+
+// NeuerHTTPClient: Zeitlimit, keine Weiterleitungen (eine 3xx gilt als „Portal geändert“,
+// das Token folgt ihr nie).
+func NeuerHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: Zeitlimit,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// Anmelden holt ein neues Token.
+func (c *Client) Anmelden(ctx context.Context) error {
+	body, _ := json.Marshal(map[string]string{"email": c.email, "password": c.passwort})
+	status, antwort, err := c.roh(ctx, http.MethodPost, c.LoginBasis+pfadLogin, body, false)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusOK, http.StatusCreated:
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity:
+		return ErrAnmeldung
+	default:
+		return statusFehler(status)
+	}
+	var daten map[string]any
+	if json.Unmarshal(antwort, &daten) != nil {
+		return ErrPortalGeaendert
+	}
+	token := sucheText(daten, "token", "accessToken", "access_token", "jwt")
+	if token == "" {
+		return ErrPortalGeaendert
+	}
+	c.token = token
+	return nil
+}
+
+// Gemeinschaft ist ein Eintrag der Liste aller Gemeinschaften des Kontos.
+type Gemeinschaft struct {
+	PortalID string // {id} in den Pfaden
+	RC       string // RC/GC/CC-Nummer
+	ECID     string // 33-stellige Gemeinschafts-ID
+}
+
+// Gemeinschaften listet alle Gemeinschaften, auf die das Konto Zugriff hat.
+func (c *Client) Gemeinschaften(ctx context.Context) ([]Gemeinschaft, error) {
+	var antwort struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := c.getJSON(ctx, c.APIBasis+pfadGemeinschaften, &antwort); err != nil {
+		return nil, err
+	}
+	if antwort.Data == nil {
+		return nil, ErrPortalGeaendert
+	}
+	out := make([]Gemeinschaft, 0, len(antwort.Data))
+	for _, e := range antwort.Data {
+		g := Gemeinschaft{
+			PortalID: textFeld(e, "id"),
+			RC:       strings.ToUpper(textFeld(e, "energy_community_id", "energyCommunityId", "name")),
+			ECID:     strings.ToUpper(textFeld(e, "ecid")),
+		}
+		if g.PortalID != "" {
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+
+// FindePortalID sucht die Gemeinschaft mit dieser RC-Nummer.
+func (c *Client) FindePortalID(ctx context.Context, rc string) (Gemeinschaft, error) {
+	rc = strings.ToUpper(strings.TrimSpace(rc))
+	liste, err := c.Gemeinschaften(ctx)
+	if err != nil {
+		return Gemeinschaft{}, err
+	}
+	for _, g := range liste {
+		if g.RC == rc || (g.ECID != "" && strings.Contains(g.ECID, rc)) {
+			if !PortalIDGueltig(g.PortalID) {
+				return Gemeinschaft{}, ErrPortalGeaendert
+			}
+			return g, nil
+		}
+	}
+	return Gemeinschaft{}, fmt.Errorf("Im EDA-Portal-Konto gibt es keine Gemeinschaft %s (%d Gemeinschaften gefunden). Bitte die RC-Nummer in den EDA-Einstellungen prüfen oder die Portal-ID eintragen.", rc, len(liste))
+}
+
+// PortalZaehlpunkt ist ein Zählpunkt aus den Stammdaten des Portals.
+type PortalZaehlpunkt struct {
+	Zaehlpunkt string
+	Erzeuger   *bool  // isGenerator; nil = unbekannt
+	ECState    string // new, requested, accepted …
+	// Teilnehmer-Name (personenbezogen: nur anzeigen, nie protokollieren).
+	Teilnehmer string
+	// Teilnahmefaktor-Verlauf (Prozent).
+	Faktoren []FaktorEintrag
+}
+
+// FaktorEintrag ist ein Abschnitt im Verlauf des Teilnahmefaktors.
+type FaktorEintrag struct {
+	Von    string  `json:"von"`
+	Bis    string  `json:"bis"` // "" = offen (Portal: 9999-12-31)
+	Faktor float64 `json:"faktor"`
+}
+
+// Zaehlpunkte liest die Stammdaten der Gemeinschaft.
+func (c *Client) Zaehlpunkte(ctx context.Context, portalID string) ([]PortalZaehlpunkt, error) {
+	if !PortalIDGueltig(portalID) {
+		return nil, ErrNichtGefunden
+	}
+	var antwort map[string]any
+	if err := c.getJSON(ctx, c.APIBasis+fmt.Sprintf(pfadGemeinschaft, url.PathEscape(portalID)), &antwort); err != nil {
+		return nil, err
+	}
+	liste, ok := antwort["meterpoints"].([]any)
+	if !ok {
+		if d, ok2 := antwort["data"].(map[string]any); ok2 {
+			liste, ok = d["meterpoints"].([]any)
+		}
+	}
+	if !ok {
+		return nil, ErrPortalGeaendert
+	}
+	out := make([]PortalZaehlpunkt, 0, len(liste))
+	for _, roh := range liste {
+		e, ok := roh.(map[string]any)
+		if !ok {
+			continue
+		}
+		zp := strings.ToUpper(strings.ReplaceAll(textFeld(e, "name", "meterPointNumber"), " ", ""))
+		if !ZaehlpunktGueltig(zp) {
+			continue
+		}
+		p := PortalZaehlpunkt{Zaehlpunkt: zp, ECState: textFeld(e, "ecState")}
+		if b, ok := e["isGenerator"].(bool); ok {
+			p.Erzeuger = &b
+		}
+		p.Teilnehmer = teilnehmerName(e["participant"])
+		if h, ok := e["history"].([]any); ok {
+			for _, x := range h {
+				m, ok := x.(map[string]any)
+				if !ok {
+					continue
+				}
+				f, ok := zahl(m["participationFactor"])
+				if !ok {
+					continue
+				}
+				bis := tagTeil(textFeld(m, "dateTo"))
+				if strings.HasPrefix(bis, "9999") {
+					bis = ""
+				}
+				p.Faktoren = append(p.Faktoren, FaktorEintrag{Von: tagTeil(textFeld(m, "dateFrom")), Bis: bis, Faktor: f})
+			}
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// Nachricht ist ein Eintrag der Nachrichtenliste des Prozessmonitors.
+type Nachricht struct {
+	MessageID      string
+	ConversationID string
+	Zaehlpunkt     string
+	Erstellt       *time.Time
+}
+
+// NachrichtenSeite ist eine Seite der Liste.
+type NachrichtenSeite struct {
+	Nachrichten []Nachricht
+	Seite       int
+	LetzteSeite int
+	Gesamt      int
+}
+
+// Nachrichten holt eine Seite der DATEN_CRMSG-Liste (Eingang von..bis, je einschließlich).
+func (c *Client) Nachrichten(ctx context.Context, portalID string, seite int, von, bis time.Time) (*NachrichtenSeite, error) {
+	if !PortalIDGueltig(portalID) {
+		return nil, ErrNichtGefunden
+	}
+	q := url.Values{}
+	q.Set("page", fmt.Sprint(seite))
+	q.Set("messageCode", MessageCodeDaten)
+	q.Set("from", von.Format("2006-01-02"))
+	q.Set("to", bis.Format("2006-01-02"))
+	adresse := c.APIBasis + fmt.Sprintf(pfadNachrichten, url.PathEscape(portalID)) + "?" + q.Encode()
+	var antwort struct {
+		Data []map[string]any `json:"data"`
+		Meta map[string]any   `json:"meta"`
+	}
+	if err := c.getJSON(ctx, adresse, &antwort); err != nil {
+		return nil, err
+	}
+	if antwort.Data == nil || antwort.Meta == nil {
+		return nil, ErrPortalGeaendert
+	}
+	out := &NachrichtenSeite{Seite: seite}
+	if v, ok := zahl(antwort.Meta["last_page"]); ok {
+		out.LetzteSeite = int(v)
+	}
+	if v, ok := zahl(antwort.Meta["total"]); ok {
+		out.Gesamt = int(v)
+	}
+	for _, e := range antwort.Data {
+		if code := textFeld(e, "messageCode"); code != "" && code != MessageCodeDaten {
+			continue // das Portal hat den Filter übergangen
+		}
+		n := Nachricht{
+			MessageID:      textFeld(e, "messageId"),
+			ConversationID: textFeld(e, "conversationId"),
+			Zaehlpunkt:     strings.ToUpper(strings.ReplaceAll(textFeld(e, "meterPoint"), " ", "")),
+		}
+		if t, ok := zeit(textFeld(e, "createdAt")); ok {
+			n.Erstellt = &t
+		}
+		if !nachrichtGueltig(n.MessageID) {
+			continue
+		}
+		out.Nachrichten = append(out.Nachrichten, n)
+	}
+	return out, nil
+}
+
+// Payload holt das XML einer Nachricht.
+func (c *Client) Payload(ctx context.Context, portalID, messageID string) ([]byte, error) {
+	if !PortalIDGueltig(portalID) || !nachrichtGueltig(messageID) {
+		return nil, ErrPortalGeaendert
+	}
+	adresse := c.APIBasis + fmt.Sprintf(pfadPayload, url.PathEscape(portalID), url.PathEscape(messageID))
+	status, antwort, err := c.mitToken(ctx, http.MethodGet, adresse)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, statusFehler(status)
+	}
+	// Manche Antworten kommen als JSON-String verpackt.
+	if t := bytes.TrimSpace(antwort); len(t) > 0 && t[0] == '"' {
+		var s string
+		if json.Unmarshal(t, &s) == nil {
+			antwort = []byte(s)
+		}
+	}
+	return antwort, nil
+}
+
+// ── intern ────────────────────────────────────────────────────────────────
+
+func (c *Client) getJSON(ctx context.Context, adresse string, ziel any) error {
+	status, antwort, err := c.mitToken(ctx, http.MethodGet, adresse)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return statusFehler(status)
+	}
+	if json.Unmarshal(antwort, ziel) != nil {
+		return ErrPortalGeaendert
+	}
+	return nil
+}
+
+// mitToken ruft mit Token auf; bei 401 einmal neu anmelden und wiederholen.
+func (c *Client) mitToken(ctx context.Context, methode, adresse string) (int, []byte, error) {
+	if c.token == "" {
+		if err := c.Anmelden(ctx); err != nil {
+			return 0, nil, err
+		}
+	}
+	status, antwort, err := c.roh(ctx, methode, adresse, nil, true)
+	if err == nil && status == http.StatusUnauthorized {
+		if err := c.Anmelden(ctx); err != nil {
+			return 0, nil, err
+		}
+		status, antwort, err = c.roh(ctx, methode, adresse, nil, true)
+	}
+	return status, antwort, err
+}
+
+func (c *Client) roh(ctx context.Context, methode, adresse string, body []byte, mitToken bool) (int, []byte, error) {
+	if c.Pause > 0 && !c.letzterAufruf.IsZero() {
+		if warte := c.Pause - time.Since(c.letzterAufruf); warte > 0 {
+			select {
+			case <-ctx.Done():
+				return 0, nil, ctx.Err()
+			case <-time.After(warte):
+			}
+		}
+	}
+	defer func() { c.letzterAufruf = time.Now() }()
+
+	var leser io.Reader
+	if body != nil {
+		leser = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, methode, adresse, leser)
+	if err != nil {
+		return 0, nil, ErrPortalGeaendert
+	}
+	req.Header.Set("User-Agent", UserAgent)
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if mitToken {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0, nil, ctx.Err()
+		}
+		return 0, nil, ErrStoerung
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return 0, nil, ErrPortalGeaendert
+	}
+	antwort, err := io.ReadAll(io.LimitReader(resp.Body, MaxAntwortBytes+1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0, nil, ctx.Err()
+		}
+		return 0, nil, ErrStoerung
+	}
+	if len(antwort) > MaxAntwortBytes {
+		return 0, nil, ErrPortalGeaendert
+	}
+	return resp.StatusCode, antwort, nil
+}
+
+func statusFehler(status int) error {
+	switch {
+	case status == http.StatusUnauthorized:
+		return ErrAnmeldung
+	case status == http.StatusForbidden:
+		return ErrKeinZugriff
+	case status == http.StatusNotFound || status == http.StatusBadRequest:
+		return ErrNichtGefunden
+	case status == http.StatusTooManyRequests || status >= 500:
+		return ErrStoerung
+	default:
+		return ErrPortalGeaendert
+	}
+}
+
+// sucheText sucht ein Textfeld bis zwei Ebenen tief (ohne Groß-/Kleinschreibung).
+func sucheText(m map[string]any, namen ...string) string {
+	if v := textFeld(m, namen...); v != "" {
+		return v
+	}
+	for _, x := range m {
+		if inner, ok := x.(map[string]any); ok {
+			if v := textFeld(inner, namen...); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+func textFeld(m map[string]any, namen ...string) string {
+	for _, n := range namen {
+		for k, v := range m {
+			if !strings.EqualFold(k, n) {
+				continue
+			}
+			switch t := v.(type) {
+			case string:
+				if s := strings.TrimSpace(t); s != "" {
+					return s
+				}
+			case float64:
+				return strings.TrimSuffix(fmt.Sprintf("%.0f", t), ".0")
+			}
+		}
+	}
+	return ""
+}
+
+func zahl(v any) (float64, bool) {
+	switch t := v.(type) {
+	case float64:
+		return t, true
+	case string:
+		var f float64
+		if _, err := fmt.Sscan(strings.ReplaceAll(strings.TrimSpace(t), ",", "."), &f); err == nil {
+			return f, true
+		}
+	}
+	return 0, false
+}
+
+func tagTeil(s string) string {
+	if len(s) >= 10 {
+		return s[:10]
+	}
+	return s
+}
+
+func zeit(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, f := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.000000Z", "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
+		if t, err := time.Parse(f, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// teilnehmerName baut aus dem Teilnehmer-Objekt einen Anzeigenamen. Der Aufbau ist nicht
+// belegt; gelesen werden übliche Felder, sonst bleibt der Name leer.
+func teilnehmerName(v any) string {
+	switch t := v.(type) {
+	case string:
+		return strings.TrimSpace(t)
+	case map[string]any:
+		if firma := textFeld(t, "companyName"); firma != "" {
+			return firma
+		}
+		name := strings.TrimSpace(textFeld(t, "firstName") + " " + textFeld(t, "lastName"))
+		if name != "" {
+			return name
+		}
+		return textFeld(t, "name", "displayName", "fullName")
+	}
+	return ""
+}

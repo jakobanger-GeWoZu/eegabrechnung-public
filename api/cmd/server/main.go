@@ -38,6 +38,7 @@ import (
 	"github.com/lutzerb/eegabrechnung/internal/billing"
 	"github.com/lutzerb/eegabrechnung/internal/db"
 	"github.com/lutzerb/eegabrechnung/internal/handler"
+	"github.com/lutzerb/eegabrechnung/internal/edaportal"
 	"github.com/lutzerb/eegabrechnung/internal/mailqueue"
 	apimiddleware "github.com/lutzerb/eegabrechnung/internal/middleware"
 	"github.com/lutzerb/eegabrechnung/internal/repository"
@@ -134,6 +135,27 @@ func main() {
 	accountingHandler := handler.NewAccountingHandler(eegRepo, invoiceRepo, memberRepo)
 	backupHandler := handler.NewBackupHandler(pool, eegRepo, memberRepo, meterPointRepo, readingRepo, invoiceRepo, billingRunRepo, tariffRepo, participationRepo)
 	searchHandler := handler.NewSearchHandler(memberRepo, meterPointRepo, invoiceRepo, eegRepo)
+
+	// EDA-Portal-Abruf (Standard: aus, EDA_PORTAL_ENABLED=true schaltet ihn ein).
+	var edaPortalHandler *handler.EDAPortalHandler
+	if os.Getenv("EDA_PORTAL_ENABLED") == "true" {
+		edaPortalRepo := repository.NewEDAPortalRepository(pool, encKey)
+		if n, err := edaPortalRepo.BeendeVerwaisteAbrufe(ctx); err != nil {
+			log.Warn("eda portal: stale runs not closed", "error", err)
+		} else if n > 0 {
+			log.Info("eda portal: stale runs closed", "count", n)
+		}
+		edaPortalDienst := &edaportal.Dienst{
+			Speicher:          edaPortalRepo,
+			EEG:               eegRepo.GetByIDInternal,
+			ZaehlpunktZurZeit: meterPointRepo.GetByZaehlpunktAtTime,
+			Schreibe:          readingRepo.UpsertBessereQualitaet,
+			Log:               log,
+		}
+		edaPortalHandler = handler.NewEDAPortalHandler(edaPortalRepo, eegRepo, meterPointRepo, edaPortalDienst)
+		go edaPortalDienst.LaufeAutomatisch(ctx)
+		log.Info("eda portal fetch enabled")
+	}
 
 	onboardingRepo := repository.NewOnboardingRepository(pool)
 	meterPointHandler.SetOnboardingRepo(onboardingRepo)
@@ -353,6 +375,19 @@ func main() {
 		r.Put("/eegs/{eegID}/eda-share-type", eegHandler.PutEdaShareType)
 		r.Get("/eegs/{eegID}/eda-transport", eegHandler.GetEdaTransport)
 		r.Put("/eegs/{eegID}/eda-transport", eegHandler.PutEdaTransport)
+		// EDA-Portal-Abruf (inoffizielle Web-API des EDA-Portals): standardmäßig aus.
+		// Ohne EDA_PORTAL_ENABLED=true gibt es diese Routen nicht (404), und die
+		// Web-Oberfläche blendet Karte und Einstellungen aus.
+		if edaPortalHandler != nil {
+			r.Get("/eegs/{eegID}/eda-portal", edaPortalHandler.Get)
+			r.Put("/eegs/{eegID}/eda-portal", edaPortalHandler.Put)
+			r.Delete("/eegs/{eegID}/eda-portal", edaPortalHandler.Delete)
+			r.Post("/eegs/{eegID}/eda-portal/pruefen", edaPortalHandler.Pruefen)
+			r.Get("/eegs/{eegID}/eda-portal/abgleich", edaPortalHandler.Abgleich)
+			r.Post("/eegs/{eegID}/eda-portal/abrufe", edaPortalHandler.StarteAbruf)
+			r.Post("/eegs/{eegID}/eda-portal/abrufe/abbrechen", edaPortalHandler.AbbrechenAbruf)
+			r.Get("/eegs/{eegID}/eda-portal/abrufe/{abrufID}", edaPortalHandler.GetAbruf)
+		}
 		// Now-Cast: standardmäßig aus. Ohne NOWCAST_ENABLED=true gibt es diese
 		// Routen nicht (404), und die Web-Oberfläche blendet Tab und Felder aus.
 		if os.Getenv("NOWCAST_ENABLED") == "true" {
