@@ -1,6 +1,7 @@
 import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
-import { getEEG, getStats, listMembers, listEDAProcesses, listBillingRuns, countSepaReturns, listGapAlerts, type EEGStats } from "@/lib/api";
+import { getEEG, getStats, listMembers, listEDAProcesses, listBillingRuns, countSepaReturns, listGapAlerts, listOnboardingRequests, type EEGStats } from "@/lib/api";
+import { ladeFunktionen, standAus } from "@/lib/funktionen";
 import { isOverdueProcess, isUrgentProcess } from "@/lib/eda-process-state";
 import Link from "next/link";
 import { eegDisplayName } from "@/lib/eeg-display-name";
@@ -54,6 +55,15 @@ function AlertCard({
   );
 }
 
+function Kennzahl({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-5">
+      <p className="text-xs text-slate-500 font-medium uppercase tracking-wide">{label}</p>
+      <p className="text-2xl font-bold text-slate-900 mt-1">{value}</p>
+    </div>
+  );
+}
+
 export default async function EEGOverviewPage({ params }: Props) {
   const session = await auth();
   if (!session) redirect("/auth/signin");
@@ -69,7 +79,11 @@ export default async function EEGOverviewPage({ params }: Props) {
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth(); // 0-indexed
 
-  const [eegResult, statsResult, membersResult, edaProcessesResult, billingRunsResult, sepaReturnsResult, gapAlertsResult] =
+  // Übersicht nach docs/navigation.md: „Zu tun“, „Stand der Gemeinschaft“, „Schnell starten“.
+  // Hinweise ausgeschalteter Funktionen (Einstellungen › Funktionen) erscheinen nicht.
+  const stand = standAus(await ladeFunktionen(session.accessToken!, eegId));
+
+  const [eegResult, statsResult, membersResult, edaProcessesResult, billingRunsResult, sepaReturnsResult, gapAlertsResult, onboardingResult] =
     await Promise.allSettled([
       getEEG(session.accessToken!, eegId),
       getStats(session.accessToken!, eegId),
@@ -78,6 +92,7 @@ export default async function EEGOverviewPage({ params }: Props) {
       listBillingRuns(session.accessToken!, eegId),
       countSepaReturns(session.accessToken!, eegId),
       listGapAlerts(session.accessToken!, eegId),
+      stand.beitritte ? listOnboardingRequests(session.accessToken!, eegId) : Promise.resolve([]),
     ]);
 
   if (eegResult.status === "fulfilled") {
@@ -92,6 +107,9 @@ export default async function EEGOverviewPage({ params }: Props) {
   const billingRuns = billingRunsResult.status === "fulfilled" ? billingRunsResult.value : [];
   const sepaReturnCount = sepaReturnsResult.status === "fulfilled" ? sepaReturnsResult.value : 0;
   const gapAlerts = gapAlertsResult.status === "fulfilled" ? gapAlertsResult.value : [];
+  const pendingOnboarding = onboardingResult.status === "fulfilled"
+    ? onboardingResult.value.filter((o) => o.status === "pending").length
+    : 0;
 
   if (error && !eeg) {
     return (
@@ -138,7 +156,20 @@ export default async function EEGOverviewPage({ params }: Props) {
     );
   }
 
-  if (urgentEdaProcesses.length > 0) {
+  if (pendingOnboarding > 0) {
+    alerts.push(
+      <AlertCard
+        key="onboarding"
+        color="blue"
+        title={pendingOnboarding === 1 ? "1 Beitrittsantrag wartet auf Prüfung" : `${pendingOnboarding} Beitrittsanträge warten auf Prüfung`}
+        description="Anträge prüfen und als Mitglied übernehmen."
+        linkHref={`/eegs/${eegId}/onboarding`}
+        linkLabel="Beitritte öffnen"
+      />
+    );
+  }
+
+  if (stand.eda && urgentEdaProcesses.length > 0) {
     const overdue = urgentEdaProcesses.filter((p) => isOverdueProcess(p, now));
     const color = overdue.length > 0 ? "red" : "yellow";
     alerts.push(
@@ -244,350 +275,52 @@ export default async function EEGOverviewPage({ params }: Props) {
         </div>
       </div>
 
-      {/* Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
-        <div className="bg-white rounded-xl border border-slate-200 p-5">
-          <p className="text-xs text-slate-500 font-medium uppercase tracking-wide">Mitglieder</p>
-          <p className="text-2xl font-bold text-slate-900 mt-1">{stats?.member_count ?? "—"}</p>
+      {/* Zu tun */}
+      <div className="mb-8 bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200">
+          <h2 className="text-base font-semibold text-slate-900">Zu tun</h2>
         </div>
-        <div className="bg-white rounded-xl border border-slate-200 p-5">
-          <p className="text-xs text-slate-500 font-medium uppercase tracking-wide">Zählpunkte</p>
-          <p className="text-2xl font-bold text-slate-900 mt-1">{stats?.meter_point_count ?? "—"}</p>
-        </div>
-        <div className="bg-white rounded-xl border border-slate-200 p-5">
-          <p className="text-xs text-slate-500 font-medium uppercase tracking-wide">Abrechnungen</p>
-          <p className="text-2xl font-bold text-slate-900 mt-1">{stats?.billing_run_count ?? "—"}</p>
-        </div>
-        <div className="bg-white rounded-xl border border-slate-200 p-5">
-          <p className="text-xs text-slate-500 font-medium uppercase tracking-wide">Rechnungen</p>
-          <p className="text-2xl font-bold text-slate-900 mt-1">{stats?.invoice_count ?? "—"}</p>
-        </div>
-        <div className="bg-white rounded-xl border border-slate-200 p-5">
-          <p className="text-xs text-slate-500 font-medium uppercase tracking-wide">Ausgetauschte Energie</p>
-          <p className="text-2xl font-bold text-slate-900 mt-1">
-            {stats ? (stats.total_kwh >= 1000
-              ? `${(stats.total_kwh / 1000).toFixed(1)} MWh`
-              : `${stats.total_kwh.toFixed(0)} kWh`)
-            : "—"}
-          </p>
-        </div>
-        <div className="bg-white rounded-xl border border-slate-200 p-5">
-          <p className="text-xs text-slate-500 font-medium uppercase tracking-wide">Umsatz (€)</p>
-          <p className="text-2xl font-bold text-slate-900 mt-1">
-            {stats ? `€ ${stats.total_revenue.toFixed(2)}` : "—"}
-          </p>
+        <div className="p-4 space-y-3">
+          {alerts.length > 0 ? alerts : (
+            <p className="text-sm text-slate-500 px-2 py-1">Im Moment ist nichts offen.</p>
+          )}
         </div>
       </div>
 
-      {/* Alerts */}
-      {alerts.length > 0 && (
-        <div className="mb-8 bg-white rounded-xl border border-slate-200 overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200">
-            <h2 className="text-base font-semibold text-slate-900">Hinweise &amp; Handlungsbedarf</h2>
-          </div>
-          <div className="p-4 space-y-3">
-            {alerts}
-          </div>
-        </div>
-      )}
+      {/* Stand der Gemeinschaft */}
+      <h2 className="text-base font-semibold text-slate-900 mb-3">Stand der Gemeinschaft</h2>
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
+        <Kennzahl label="Mitglieder" value={stats?.member_count ?? "—"} />
+        <Kennzahl label="Zählpunkte" value={stats?.meter_point_count ?? "—"} />
+        <Kennzahl label="Abrechnungen" value={stats?.billing_run_count ?? "—"} />
+        <Kennzahl label="Rechnungen" value={stats?.invoice_count ?? "—"} />
+        <Kennzahl
+          label="Ausgetauschte Energie"
+          value={stats ? (stats.total_kwh >= 1000
+            ? `${(stats.total_kwh / 1000).toFixed(1)} MWh`
+            : `${stats.total_kwh.toFixed(0)} kWh`)
+          : "—"}
+        />
+        <Kennzahl label="Umsatz (€)" value={stats ? `€ ${stats.total_revenue.toFixed(2)}` : "—"} />
+      </div>
 
-      {/* Quick Actions */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        <Link
-          href={`/eegs/${eegId}/members`}
-          className="bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300 hover:shadow-sm transition-all group"
-        >
-          <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center mb-3 group-hover:bg-blue-100 transition-colors">
-            <svg
-              className="w-5 h-5 text-blue-700"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"
-              />
-            </svg>
-          </div>
-          <p className="font-medium text-slate-900">Mitglieder</p>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Mitglieder und Zählpunkte verwalten
-          </p>
+      {/* Schnell starten (höchstens vier häufige Handlungen) */}
+      <h2 className="text-base font-semibold text-slate-900 mb-3">Schnell starten</h2>
+      <div className="flex flex-wrap gap-3">
+        <Link href={`/eegs/${eegId}/billing`} className="px-4 py-2 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors">
+          Abrechnung starten
         </Link>
-
-        <Link
-          href={`/eegs/${eegId}/import`}
-          className="bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300 hover:shadow-sm transition-all group"
-        >
-          <div className="w-10 h-10 rounded-lg bg-green-50 flex items-center justify-center mb-3 group-hover:bg-green-100 transition-colors">
-            <svg
-              className="w-5 h-5 text-green-700"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"
-              />
-            </svg>
-          </div>
-          <p className="font-medium text-slate-900">Daten importieren</p>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Stammdaten und Energiedaten hochladen
-          </p>
+        <Link href={`/eegs/${eegId}/import`} className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors">
+          Daten importieren
         </Link>
-
-        <Link
-          href={`/eegs/${eegId}/billing`}
-          className="bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300 hover:shadow-sm transition-all group"
-        >
-          <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center mb-3 group-hover:bg-amber-100 transition-colors">
-            <svg
-              className="w-5 h-5 text-amber-700"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M9 7h6m0 10v-3m-3 3h.01M9 17h.01M9 14h.01M12 14h.01M15 11h.01M12 11h.01M9 11h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z"
-              />
-            </svg>
-          </div>
-          <p className="font-medium text-slate-900">Abrechnung</p>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Abrechnung starten und Rechnungen verwalten
-          </p>
+        <Link href={`/eegs/${eegId}/members/new`} className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors">
+          Mitglied anlegen
         </Link>
-
-        <Link
-          href={`/eegs/${eegId}/tariffs`}
-          className="bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300 hover:shadow-sm transition-all group"
-        >
-          <div className="w-10 h-10 rounded-lg bg-yellow-50 flex items-center justify-center mb-3 group-hover:bg-yellow-100 transition-colors">
-            <svg
-              className="w-5 h-5 text-yellow-700"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M13 10V3L4 14h7v7l9-11h-7z"
-              />
-            </svg>
-          </div>
-          <p className="font-medium text-slate-900">Tarifpläne</p>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Zeitvariable Preise für Bezug und Einspeisung
-          </p>
-        </Link>
-
-        <Link
-          href={`/eegs/${eegId}/settings`}
-          className="bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300 hover:shadow-sm transition-all group"
-        >
-          <div className="w-10 h-10 rounded-lg bg-slate-50 flex items-center justify-center mb-3 group-hover:bg-slate-100 transition-colors">
-            <svg
-              className="w-5 h-5 text-slate-600"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
-              />
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
-              />
-            </svg>
-          </div>
-          <p className="font-medium text-slate-900">Einstellungen</p>
-          <p className="text-sm text-slate-500 mt-0.5">Tarife und Abrechnungsparameter</p>
-        </Link>
-
-        <Link
-          href={`/eegs/${eegId}/eda`}
-          className="bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300 hover:shadow-sm transition-all group"
-        >
-          <div className="w-10 h-10 rounded-lg bg-purple-50 flex items-center justify-center mb-3 group-hover:bg-purple-100 transition-colors">
-            <svg
-              className="w-5 h-5 text-purple-700"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
-              />
-            </svg>
-          </div>
-          <p className="font-medium text-slate-900">EDA</p>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Datenaustausch mit dem Netzbetreiber
-          </p>
-        </Link>
-
-        <Link
-          href={`/eegs/${eegId}/reports`}
-          className="bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300 hover:shadow-sm transition-all group"
-        >
-          <div className="w-10 h-10 rounded-lg bg-teal-50 flex items-center justify-center mb-3 group-hover:bg-teal-100 transition-colors">
-            <svg
-              className="w-5 h-5 text-teal-700"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"
-              />
-            </svg>
-          </div>
-          <p className="font-medium text-slate-900">Auswertungen</p>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Energiebericht und Statistiken
-          </p>
-        </Link>
-
-        <Link
-          href={`/eegs/${eegId}/participations`}
-          className="bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300 hover:shadow-sm transition-all group"
-        >
-          <div className="w-10 h-10 rounded-lg bg-orange-50 flex items-center justify-center mb-3 group-hover:bg-orange-100 transition-colors">
-            <svg
-              className="w-5 h-5 text-orange-700"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"
-              />
-            </svg>
-          </div>
-          <p className="font-medium text-slate-900">Mehrfachteilnahme</p>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Parallele EEG-Teilnahme verwalten
-          </p>
-        </Link>
-
-        <Link
-          href={`/eegs/${eegId}/onboarding`}
-          className="bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300 hover:shadow-sm transition-all group"
-        >
-          <div className="w-10 h-10 rounded-lg bg-indigo-50 flex items-center justify-center mb-3 group-hover:bg-indigo-100 transition-colors">
-            <svg
-              className="w-5 h-5 text-indigo-700"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z"
-              />
-            </svg>
-          </div>
-          <p className="font-medium text-slate-900">Onboarding</p>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Beitrittsanträge verwalten
-          </p>
-        </Link>
-
-        <Link
-          href={`/eegs/${eegId}/accounting`}
-          className="bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300 hover:shadow-sm transition-all group"
-        >
-          <div className="w-10 h-10 rounded-lg bg-emerald-50 flex items-center justify-center mb-3 group-hover:bg-emerald-100 transition-colors">
-            <svg
-              className="w-5 h-5 text-emerald-700"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M12 10v6m0 0l-3-3m3 3l3-3M3 17V7a2 2 0 012-2h6l2 2h6a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"
-              />
-            </svg>
-          </div>
-          <p className="font-medium text-slate-900">Buchhaltungsexport</p>
-          <p className="text-sm text-slate-500 mt-0.5">
-            XLSX / DATEV exportieren
-          </p>
-        </Link>
-
-        <Link
-          href={`/eegs/${eegId}/communications`}
-          className="bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300 hover:shadow-sm transition-all group"
-        >
-          <div className="w-10 h-10 rounded-lg bg-sky-50 flex items-center justify-center mb-3 group-hover:bg-sky-100 transition-colors">
-            <svg className="w-5 h-5 text-sky-700" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-            </svg>
-          </div>
-          <p className="font-medium text-slate-900">Aussendungen</p>
-          <p className="text-sm text-slate-500 mt-0.5">E-Mails an Mitglieder senden</p>
-        </Link>
-
-        <Link
-          href={`/eegs/${eegId}/documents`}
-          className="bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300 hover:shadow-sm transition-all group"
-        >
-          <div className="w-10 h-10 rounded-lg bg-rose-50 flex items-center justify-center mb-3 group-hover:bg-rose-100 transition-colors">
-            <svg className="w-5 h-5 text-rose-700" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-            </svg>
-          </div>
-          <p className="font-medium text-slate-900">Dokumente</p>
-          <p className="text-sm text-slate-500 mt-0.5">Dateien für Mitglieder bereitstellen</p>
-        </Link>
-
-        <Link
-          href={`/eegs/${eegId}/ea`}
-          className="bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300 hover:shadow-sm transition-all group"
-        >
-          <div className="w-10 h-10 rounded-lg bg-violet-50 flex items-center justify-center mb-3 group-hover:bg-violet-100 transition-colors">
-            <svg className="w-5 h-5 text-violet-700" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
-            </svg>
-          </div>
-          <p className="font-medium text-slate-900">E/A-Buchhaltung</p>
-          <p className="text-sm text-slate-500 mt-0.5">Einnahmen-Ausgaben, USt, UVA, Jahresabschluss</p>
-        </Link>
+        {stand.aussendungen && (
+          <Link href={`/eegs/${eegId}/communications`} className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors">
+            E-Mail an Mitglieder
+          </Link>
+        )}
       </div>
     </div>
   );

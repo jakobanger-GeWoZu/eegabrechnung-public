@@ -26,6 +26,8 @@ func TestDemoGuard(t *testing.T) {
 		{DemoOrganizationID, "DELETE", "/api/v1/eegs/" + eeg + "/members/x/meter-points/y", 200},
 		{DemoOrganizationID, "POST", "/api/v1/eegs/" + eeg + "/billing/run", 200},
 		{DemoOrganizationID, "POST", "/api/v1/eegs/" + eeg + "/restore", 403},
+		{DemoOrganizationID, "PUT", "/api/v1/eegs/" + eeg + "/funktionen", 200},
+		{DemoOrganizationID, "PUT", "/api/v1/eegs/" + eeg + "/funktionen-x", 403},
 		{DemoOrganizationID, "PUT", "/api/v1/eegs/" + eeg, 403},
 		{DemoOrganizationID, "POST", "/api/v1/eegs", 403},
 		{DemoOrganizationID, "DELETE", "/api/v1/eegs/" + eeg, 403},

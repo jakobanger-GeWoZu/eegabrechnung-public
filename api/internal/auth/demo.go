@@ -18,8 +18,9 @@ var DemoOrganizationID = uuid.MustParse("00000000-0000-0000-0000-000000000002")
 // Deliberately absent: EEG create/update/delete (SMTP/IMAP hosts, is_demo), restore/backup,
 // uploads (logo, documents, imports, Belege, CAMT), communications, EDA, portal extensions,
 // app backends, user administration, Now-Cast and every other settings endpoint.
+// funktionen = Schalter, die nur Menüpunkte ein- und ausblenden (harmlos, damit die Demo sie zeigen kann).
 var demoWritable = regexp.MustCompile(
-	`^/api/v1/eegs/[0-9a-fA-F-]{36}/(members|meter-points|tariffs|billing/runs?|invoices|participations|onboarding|referrals|ea/(buchungen|konten|uva))(/|$)`)
+	`^/api/v1/eegs/[0-9a-fA-F-]{36}/(members|meter-points|tariffs|billing/runs?|invoices|participations|onboarding|referrals|ea/(buchungen|konten|uva)|funktionen)(/|$)`)
 
 // DemoGuard rejects state-changing requests of the demo organization unless they match
 // demoWritable. Reads are unaffected. Must run after Middleware (needs the claims).

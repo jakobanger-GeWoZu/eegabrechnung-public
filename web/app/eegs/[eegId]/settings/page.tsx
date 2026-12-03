@@ -35,7 +35,7 @@ const TABS = [
   { key: "abrechnung", label: "Auto-Abrechnung" },
   { key: "luecken", label: "Lücken-Alarm" },
   { key: "portal", label: "Mitgliederportal" },
-  { key: "auswertungen", label: "Auswertungen" },
+  { key: "auswertungen", label: "Diagrammfarben" },
   { key: "nowcast", label: "Now-Cast" },
   { key: "system", label: "System" },
 ] as const;
@@ -316,8 +316,7 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
     "w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent";
   const labelClass = "block text-sm font-medium text-slate-700 mb-1.5";
 
-  const tabHref = (key: string) =>
-    `/eegs/${eegId}/settings?tab=${key}`;
+  const activeTabLabel = TABS.find((t) => t.key === activeTab)?.label ?? "Einstellungen";
 
   return (
     <div className="p-8">
@@ -335,11 +334,13 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
         </Link>
         <span className="text-slate-400 mx-2">/</span>
         <span className="text-sm text-slate-900 font-medium">Einstellungen</span>
+        <span className="text-slate-400 mx-2">/</span>
+        <span className="text-sm text-slate-900 font-medium">{activeTabLabel}</span>
       </div>
 
       {/* Header */}
       <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-900">Einstellungen</h1>
+        <h1 className="text-2xl font-bold text-slate-900">{activeTabLabel}</h1>
         <p className="text-slate-500 mt-1">
           Abrechnungsparameter für {eegDisplayName(eeg)} bearbeiten.
         </p>
@@ -359,22 +360,7 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
         </div>
       )}
 
-      {/* Tab bar */}
-      <div className="flex gap-1 mb-6 border-b border-slate-200">
-        {TABS.filter((tab) => tab.key !== "nowcast" || nowcast).map((tab) => (
-          <Link
-            key={tab.key}
-            href={tabHref(tab.key)}
-            className={`px-4 py-2 text-sm font-medium rounded-t-lg transition-colors border-b-2 -mb-px ${
-              activeTab === tab.key
-                ? "border-blue-600 text-blue-700 bg-white"
-                : "border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-50"
-            }`}
-          >
-            {tab.label}
-          </Link>
-        ))}
-      </div>
+      {/* Die Einträge stehen in der Seitenleiste (web/lib/navigation.ts). */}
 
       <form action={saveSettings} className={activeTab === "rechnungsdesign" ? "max-w-5xl space-y-6" : "max-w-2xl space-y-6"}>
         {/* Hidden field to track active tab */}
@@ -445,9 +431,10 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
             <input type="hidden" name="invoice_show_zero_fee_zaehlpunktsgebuehr" value={(eeg as any).invoice_show_zero_fee_zaehlpunktsgebuehr ? "on" : ""} />
             <input type="hidden" name="invoice_show_zero_fee_servicegebuehr_bezug" value={(eeg as any).invoice_show_zero_fee_servicegebuehr_bezug ? "on" : ""} />
             <input type="hidden" name="invoice_show_zero_fee_servicegebuehr_einspeisung" value={(eeg as any).invoice_show_zero_fee_servicegebuehr_einspeisung ? "on" : ""} />
-            <input type="hidden" name="extra_meters_enabled" value={(eeg as any).extra_meters_enabled ? "on" : ""} />
           </>
         )}
+        {/* Zusatzzähler: Schalter unter Einstellungen › Funktionen (eigener Endpunkt), hier nur mitgeschickt. */}
+        <input type="hidden" name="extra_meters_enabled" value={(eeg as any).extra_meters_enabled ? "on" : ""} />
         {activeTab !== "email" && (
           <>
             <input type="hidden" name="invoice_email_subject" value={(eeg as any).invoice_email_subject || ""} />
@@ -793,22 +780,6 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
                 <p className="text-xs text-slate-500 pt-2 border-t border-slate-100">
                   Standard: eine Rechnungszeile mit 0,00&nbsp;€ wird weggelassen statt angezeigt — je Gebührenart oben einzeln umschaltbar.
                 </p>
-                <div className="flex items-center gap-3 pt-2 border-t border-slate-100">
-                  <input
-                    type="checkbox"
-                    id="extra_meters_enabled"
-                    name="extra_meters_enabled"
-                    defaultChecked={(eeg as any).extra_meters_enabled === true}
-                    className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-500"
-                  />
-                  <label htmlFor="extra_meters_enabled" className="text-sm text-slate-700">
-                    Zusatzzähler aktivieren
-                    <span className="block text-xs text-slate-500 mt-0.5">
-                      Erlaubt manuell abgelesene Nebenzähler (z.B. Wärmepumpe) pro Mitglied, deren Verbrauch als
-                      eigene Zeile auf der Rechnung ausgewiesen wird. Standard: aus.
-                    </span>
-                  </label>
-                </div>
               </div>
             </div>
 
@@ -1851,34 +1822,7 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
         <>
           <BackupRestoreSection eegId={eegId} eegName={eeg.name} displayName={eeg.display_name} />
 
-          {/* Email log link */}
-          <div className="mt-8 p-6 bg-white rounded-xl border border-slate-200">
-            <h3 className="text-base font-semibold text-slate-900 mb-1">E-Mail-Protokoll</h3>
-            <p className="text-sm text-slate-500 mb-4">
-              Liste aller versendeten und fehlgeschlagenen E-Mails (Rechnungen, Kampagnen, EDA-Benachrichtigungen, Onboarding …)
-            </p>
-            <Link
-              href={`/eegs/${eegId}/settings/email-log`}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-slate-800 text-white text-sm font-medium rounded-lg hover:bg-slate-700 transition-colors"
-            >
-              E-Mail-Protokoll öffnen
-            </Link>
-          </div>
-
-          {/* Readings debug link */}
-          <div className="mt-8 p-6 bg-white rounded-xl border border-slate-200">
-            <h3 className="text-base font-semibold text-slate-900 mb-1">Messwerte-Debug</h3>
-            <p className="text-sm text-slate-500 mb-4">
-              Rohdaten aus energy_readings inkl. OBIS-Code-Aufschlüsselung für einen einzelnen Zählpunkt einsehen (15-Minuten-Werte).
-            </p>
-            <Link
-              href={`/eegs/${eegId}/settings/readings-debug`}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-slate-800 text-white text-sm font-medium rounded-lg hover:bg-slate-700 transition-colors"
-            >
-              Messwerte-Debug öffnen
-            </Link>
-          </div>
-
+          {/* E-Mail-Protokoll und Messwerte-Debug: eigene Einträge in der Seitenleiste. */}
           <DeleteEEGSection eegId={eegId} eegName={eeg.name} displayName={eeg.display_name} />
         </>
       )}

@@ -455,6 +455,9 @@ func main() {
 		// Schalter für den Portal-Tab „Lastspitze“.
 		r.Get("/eegs/{eegID}/load-peaks/settings", eegHandler.GetLoadPeakSettings)
 		r.Put("/eegs/{eegID}/load-peaks/settings", eegHandler.PutLoadPeakSettings)
+		// Schalter für optionale Funktionen (Einstellungen › Funktionen, docs/navigation.md).
+		r.Get("/eegs/{eegID}/funktionen", eegHandler.GetFunktionen)
+		r.Put("/eegs/{eegID}/funktionen", eegHandler.PutFunktion)
 		// Portal-Erweiterungen: zusätzliche Tabs im Mitgliederportal (Liste ohne Schlüssel;
 		// Anlegen, Ändern, Schlüssel erneuern und Löschen nur für Admins).
 		r.Get("/eegs/{eegID}/portal-extensions", eegHandler.ListPortalExtensions)
