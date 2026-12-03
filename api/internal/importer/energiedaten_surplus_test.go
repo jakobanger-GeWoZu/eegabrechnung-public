@@ -95,7 +95,7 @@ func TestParseEnergieDaten_FormatA_GenerationCommunity(t *testing.T) {
 	}
 	// From inspection: 01.01.2023 09:45 → Gesamte gemeinschaftliche Erzeugung 0.605,
 	// Gemeinschaftsüberschuss 0.412 → community share 0.193.
-	target := time.Date(2023, 1, 1, 9, 45, 0, 0, time.UTC)
+	target := time.Date(2023, 1, 1, 9, 45, 0, 0, importLoc) // Wiener Ortszeit wie im Export
 	const meter = "AT0099990000000000000000030020109"
 	for _, r := range rows {
 		if r.MeterID == meter && r.Ts.Equal(target) {
