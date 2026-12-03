@@ -7,9 +7,11 @@ interface Props {
   eegId: string;
   memberId: string;
   memberName: string;
+  /** false = EDA in den Funktionen ausgeschaltet: kein Hinweis auf den Widerruf. */
+  eda?: boolean;
 }
 
-export default function AustrittDialog({ eegId, memberId, memberName }: Props) {
+export default function AustrittDialog({ eegId, memberId, memberName, eda = true }: Props) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [austrittDatum, setAustrittDatum] = useState("");
@@ -96,8 +98,7 @@ export default function AustrittDialog({ eegId, memberId, memberName }: Props) {
             <p className="text-sm text-slate-600">
               <strong>{memberName}</strong> wird zum gewählten Austrittsdatum auf{" "}
               <span className="font-medium text-orange-700">INAKTIV</span> gesetzt.
-              Für alle noch aktiven Zählpunkte wird ein EDA-Widerruf (CM_REV_SP)
-              eingereicht.
+              {eda && " Für alle noch aktiven Zählpunkte wird ein EDA-Widerruf (CM_REV_SP) eingereicht."}
             </p>
 
             <div>
@@ -112,7 +113,7 @@ export default function AustrittDialog({ eegId, memberId, memberName }: Props) {
                 className="block w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-transparent"
               />
               <p className="text-xs text-slate-400 mt-1">
-                Muss mindestens morgen sein (EDA-Anforderung).
+                {eda ? "Muss mindestens morgen sein (EDA-Anforderung)." : "Muss mindestens morgen sein."}
               </p>
             </div>
 

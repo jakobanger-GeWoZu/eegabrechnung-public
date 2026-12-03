@@ -84,6 +84,8 @@ Regeln:
 - **Schalter je EEG:** Tabelle `eeg_funktionen` (Migration `20261203120000`), `GET/PUT /api/v1/eegs/{eegID}/funktionen` (`api/internal/handler/funktionen.go`, Liste `funktionenDefs`), nicht im großen EEG-Update. Fehlt eine Zeile, gilt der Standard aus `funktionenDefs` (bei neuen EEGs aus, außer Beitritte und Aussendungen); die Migration hat für bestehende EEGs alles eingeschaltet. Werbeprämien und Zusatzzähler nutzen ihre bestehenden Spalten `referral_enabled` und `extra_meters_enabled`.
 - **Neue optionale Funktion:** Schlüssel in `funktionenDefs` (Go) und in `FunktionKey`/`FUNKTIONEN` (TypeScript) ergänzen, Reiter oder Bereich in `navigation.ts` mit `funktion` verknüpfen. Soll sie bei bestehenden EEGs eingeschaltet sein, trägt eine eigene Migration die Zeilen nach.
 - **Ausgeblendete Seiten:** `bereich-rahmen.tsx` zeigt bei Direktaufruf den Hinweis „ausgeschaltet“ mit Link zum Einschalten, statt der Seite. Die Seiten selbst brauchen dafür nichts.
+- **Elemente auf Detailseiten:** Die Seite fragt den Stand selbst ab (`standAus(await ladeFunktionen(token, eegId))` aus `lib/funktionen.ts`) und blendet ihre Abschnitte aus, z. B. die EDA-Abschnitte auf den Zählpunkt-Seiten.
+- **Zahlen im Menü:** Etwas, das wartet, darf als kleine Zahl neben Menüpunkt und Reiter stehen (`ZahlMarke`, Beispiel wartende Beitritte in `lib/offene-beitritte.tsx`), nur solange die Funktion eingeschaltet ist.
 - Ausblenden ist nur Darstellung: Die API prüft die Schalter nicht (außer EDA-Ausschalten mit gespeicherten Zugangsdaten → 409).
 
 ## 8. Checkliste für jeden Pull Request mit neuer Seite oder Funktion

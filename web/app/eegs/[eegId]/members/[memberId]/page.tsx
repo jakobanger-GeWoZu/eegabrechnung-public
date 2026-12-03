@@ -7,6 +7,7 @@ import Link from "next/link";
 import { MeterPointStatusBadge } from "@/components/meter-point-status-badge";
 import AustrittDialog from "./AustrittDialog";
 import DeleteMeterPointButton from "./DeleteMeterPointButton";
+import { ladeFunktionen, standAus } from "@/lib/funktionen";
 
 interface Props {
   params: Promise<{ eegId: string; memberId: string }>;
@@ -124,6 +125,9 @@ export default async function MemberDetailPage({ params }: Props) {
     }
   }
 
+  // EDA ausgeschaltet (Einstellungen › Funktionen): keine Hinweise auf EDA-Widerruf.
+  const edaAktiv = standAus(await ladeFunktionen(session.accessToken!, eegId)).eda !== false;
+
   if (loadError || !member) {
     return (
       <div className="p-8">
@@ -194,6 +198,7 @@ export default async function MemberDetailPage({ params }: Props) {
               eegId={eegId}
               memberId={memberId}
               memberName={memberName}
+              eda={edaAktiv}
             />
           )}
         </div>
@@ -507,6 +512,7 @@ export default async function MemberDetailPage({ params }: Props) {
                         meterPointId={mp.id}
                         meterId={mp.meter_id}
                         anmeldungStatus={mp.anmeldung_status}
+                        eda={edaAktiv}
                       />
                     </td>
                   </tr>

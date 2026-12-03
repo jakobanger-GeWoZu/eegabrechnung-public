@@ -11,8 +11,9 @@ import {
   ausgeschalteteFunktion, eegHref, eegRestpfad, findeOrt, funktionLabel,
   sichtbareReiter, type FunktionenStand,
 } from "@/lib/navigation";
+import { useOffeneBeitritte, ZahlMarke } from "@/lib/offene-beitritte";
 
-export function Reiterleiste({ reiter }: { reiter: { href: string; label: string; aktiv: boolean }[] }) {
+export function Reiterleiste({ reiter }: { reiter: { href: string; label: string; aktiv: boolean; marke?: React.ReactNode }[] }) {
   if (reiter.length < 2) return null;
   return (
     <div className="px-4 sm:px-8 pt-6">
@@ -23,13 +24,14 @@ export function Reiterleiste({ reiter }: { reiter: { href: string; label: string
             href={r.href}
             aria-current={r.aktiv ? "page" : undefined}
             className={clsx(
-              "px-4 py-2 text-sm font-medium rounded-t-lg transition-colors border-b-2 -mb-px whitespace-nowrap",
+              "inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-t-lg transition-colors border-b-2 -mb-px whitespace-nowrap",
               r.aktiv
                 ? "border-blue-600 text-blue-700 bg-white"
                 : "border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-50"
             )}
           >
             {r.label}
+            {r.marke}
           </Link>
         ))}
       </nav>
@@ -47,6 +49,13 @@ export default function BereichRahmen({
   const pathname = usePathname();
   const tab = useSearchParams().get("tab");
   const ort = eegRestpfad(pathname);
+  const bereich = ort ? findeOrt(ort.rest) : null;
+  // Zahl am Reiter "Beitritte" (nur im Bereich Mitglieder geladen).
+  const offeneBeitritte = useOffeneBeitritte(
+    ort?.eegId ?? null,
+    bereich?.bereich.key === "mitglieder" && stand.beitritte !== false,
+    pathname,
+  );
   if (!ort) return <>{children}</>;
 
   const aus = ausgeschalteteFunktion(ort.rest, tab, stand);
@@ -70,12 +79,14 @@ export default function BereichRahmen({
     );
   }
 
-  const bereich = findeOrt(ort.rest);
   const reiter = bereich
     ? sichtbareReiter(bereich.bereich, stand).map((r) => ({
         href: eegHref(ort.eegId, r.pfad),
         label: r.label,
         aktiv: bereich.reiter?.pfad === r.pfad,
+        marke: r.funktion === "beitritte"
+          ? <ZahlMarke anzahl={offeneBeitritte} titel={`${offeneBeitritte} Beitritt(e) warten auf Prüfung`} />
+          : undefined,
       }))
     : [];
 

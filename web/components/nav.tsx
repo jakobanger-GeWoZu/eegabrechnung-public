@@ -13,6 +13,7 @@ import {
   findeOrt, istEinstellungsseite, istSichtbar, type FunktionenStand, type IconKey,
 } from "@/lib/navigation";
 import { FUNKTIONEN_GEAENDERT, standAus, type FunktionenAntwort } from "@/lib/funktionen";
+import { useOffeneBeitritte, ZahlMarke } from "@/lib/offene-beitritte";
 
 interface NavProps {
   session: Session;
@@ -34,12 +35,13 @@ function Icon({ name, className = "w-4 h-4" }: { name: IconKey; className?: stri
   );
 }
 
-function NavLink({ href, label, icon, active, muted }: {
+function NavLink({ href, label, icon, active, muted, marke }: {
   href: string;
   label: string;
   icon?: IconKey;
   active: boolean;
   muted?: boolean;
+  marke?: React.ReactNode;
 }) {
   return (
     <Link
@@ -60,6 +62,7 @@ function NavLink({ href, label, icon, active, muted }: {
         </span>
       )}
       {label}
+      {marke}
     </Link>
   );
 }
@@ -191,6 +194,8 @@ export default function Nav({ session }: NavProps) {
   }, [currentEegId]);
   const stand: FunktionenStand = funktionen?.eegId === currentEegId ? funktionen.stand : {};
   const nowcast = funktionen?.eegId === currentEegId ? funktionen.nowcast : false;
+  // Wartende Beitritte neben "Mitglieder"; nach jedem Seitenwechsel neu gezählt (z. B. nach dem Aufnehmen).
+  const offeneBeitritte = useOffeneBeitritte(currentEegId, stand.beitritte === true, pathname);
 
   // Close mobile nav on route change
   useEffect(() => {
@@ -348,7 +353,16 @@ export default function Nav({ session }: NavProps) {
                       <div key={gruppe ?? "oben"}>
                         {gruppe && <GroupLabel>{gruppe}</GroupLabel>}
                         {punkte.map(({ b, href }) => (
-                          <NavLink key={b.key} href={href} label={b.label} icon={b.icon} active={aktiverBereich === b.key} />
+                          <NavLink
+                            key={b.key}
+                            href={href}
+                            label={b.label}
+                            icon={b.icon}
+                            active={aktiverBereich === b.key}
+                            marke={b.key === "mitglieder" ? (
+                              <ZahlMarke anzahl={offeneBeitritte} titel={`${offeneBeitritte} Beitritt(e) warten auf Prüfung`} />
+                            ) : undefined}
+                          />
                         ))}
                       </div>
                     );
