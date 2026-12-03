@@ -48,10 +48,13 @@ func filterByTransitionDate(readings []domain.EnergyReading, cutoff *time.Time) 
 	if cutoff == nil {
 		return readings, 0
 	}
+	// eda_transition_date ist ein Kalendertag; die Grenze ist Wiener Mitternacht dieses
+	// Tages (die Excel-Werte tragen seit dem Zeitzonen-Fix den echten Zeitpunkt).
+	limit := time.Date(cutoff.Year(), cutoff.Month(), cutoff.Day(), 0, 0, 0, 0, viennaLoc)
 	filtered := readings[:0]
 	skipped := 0
 	for _, r := range readings {
-		if !r.Ts.Before(*cutoff) {
+		if !r.Ts.Before(limit) {
 			skipped++
 			continue
 		}
@@ -411,8 +414,8 @@ func (h *ImportHandler) PreviewEnergieDaten(w http.ResponseWriter, r *http.Reque
 		"skipped_transition": skippedTransition,
 	}
 	if !parsed.periodStart.IsZero() {
-		resp["period_start"] = parsed.periodStart.Format("2006-01-02")
-		resp["period_end"] = parsed.periodEnd.Format("2006-01-02")
+		resp["period_start"] = parsed.periodStart.In(viennaLoc).Format("2006-01-02")
+		resp["period_end"] = parsed.periodEnd.In(viennaLoc).Format("2006-01-02")
 	}
 	jsonOK(w, resp)
 }
