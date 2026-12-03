@@ -30,7 +30,6 @@ CHAPTERS=(
   "$DOCS_DIR/14-mehrfachteilnahme.md"
   "$DOCS_DIR/15-benutzerverwaltung.md"
   "$DOCS_DIR/16-ea-buchhaltung.md"
-  "$DOCS_DIR/17-kostenvergleich.md"
   "$DOCS_DIR/A-datenbankschema.md"
   "$DOCS_DIR/B-api-referenz.md"
 )

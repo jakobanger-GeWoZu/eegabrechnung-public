@@ -72,11 +72,6 @@ services:
       APP_ANDROID_PACKAGES: "${APP_ANDROID_PACKAGES:-}"
       APP_INVOICE_URL_SIGNING_KEY: "${APP_INVOICE_URL_SIGNING_KEY:-}"
       APP_DISPLAY_NAME: "${APP_DISPLAY_NAME:-}"
-      # Kostenvergleich: E-Control-Tarifkalkulator (Basic-Auth). Ohne alle drei Werte nur Referenzwerte von Hand.
-      # Für Entwicklung und Test nur die Testumgebung https://api-dev.e-control.at/rc/1.0 verwenden.
-      ECONTROL_RC_URL: "${ECONTROL_RC_URL:-}"
-      ECONTROL_RC_USER: "${ECONTROL_RC_USER:-}"
-      ECONTROL_RC_PASSWORD: "${ECONTROL_RC_PASSWORD:-}"
     volumes:
       - eegabrechnung_invoice_data:/data/invoices
       - eegabrechnung_document_data:/data/documents
