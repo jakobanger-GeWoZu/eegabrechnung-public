@@ -1,7 +1,7 @@
 package repository
 
 // Schalter je EEG für optionale Funktionen (Tabelle eeg_funktionen, Migration
-// 20261203120000). Nicht Teil des EEG-Scans in eeg.go.
+// 20261203161116). Nicht Teil des EEG-Scans in eeg.go.
 
 import (
 	"context"
