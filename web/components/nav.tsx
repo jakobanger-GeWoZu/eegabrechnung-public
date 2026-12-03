@@ -1,13 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
 import type { Session } from "next-auth";
 import clsx from "clsx";
 import { useState, useEffect, useRef } from "react";
 import { SearchOverlay } from "@/components/search-overlay";
 import { eegDisplayName } from "@/lib/eeg-display-name";
+import {
+  BEREICHE, EINSTELLUNGEN, GRUPPEN, ICONS, bereichHref, eegHref, eegRestpfad, findeEinstellung,
+  findeOrt, istEinstellungsseite, istSichtbar, type FunktionenStand, type IconKey,
+} from "@/lib/navigation";
+import { FUNKTIONEN_GEAENDERT, standAus, type FunktionenAntwort } from "@/lib/funktionen";
+import { useOffeneBeitritte, ZahlMarke } from "@/lib/offene-beitritte";
 
 interface NavProps {
   session: Session;
@@ -19,176 +25,53 @@ interface EEG {
   display_name?: string;
 }
 
-interface NavChild {
-  segment: string;
-  label: string;
+// Menüpunkte, Gruppen und Einstellungs-Einträge stehen in lib/navigation.ts (Regeln: docs/navigation.md).
+
+function Icon({ name, className = "w-4 h-4" }: { name: IconKey; className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={ICONS[name]} />
+    </svg>
+  );
 }
 
-interface NavItem {
-  segment: string;
+function NavLink({ href, label, icon, active, muted, marke }: {
+  href: string;
   label: string;
-  exact?: boolean;
-  icon: React.ReactNode;
-  children?: NavChild[];
+  icon?: IconKey;
+  active: boolean;
+  muted?: boolean;
+  marke?: React.ReactNode;
+}) {
+  return (
+    <Link
+      href={href}
+      aria-current={active ? "page" : undefined}
+      className={clsx(
+        "flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors",
+        active
+          ? "bg-blue-50 text-blue-700"
+          : muted
+            ? "text-slate-500 hover:bg-slate-50 hover:text-slate-900"
+            : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+      )}
+    >
+      {icon && (
+        <span className={clsx("flex-shrink-0", active ? "text-blue-600" : "text-slate-400")}>
+          <Icon name={icon} />
+        </span>
+      )}
+      {label}
+      {marke}
+    </Link>
+  );
 }
 
-const EEG_NAV: NavItem[] = [
-  {
-    segment: "",
-    label: "Übersicht",
-    exact: true,
-    icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
-      </svg>
-    ),
-  },
-  {
-    segment: "billing",
-    label: "Abrechnung",
-    icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M9 14l6-6m-5.5.5h.01m4.99 5h.01M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16l3.5-2 3.5 2 3.5-2 3.5 2z" />
-      </svg>
-    ),
-  },
-  {
-    segment: "members",
-    label: "Mitglieder",
-    icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
-      </svg>
-    ),
-  },
-  {
-    segment: "import",
-    label: "Daten importieren",
-    icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
-      </svg>
-    ),
-  },
-  {
-    segment: "tariffs",
-    label: "Tarifpläne",
-    icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
-      </svg>
-    ),
-  },
-  {
-    segment: "reports",
-    label: "Auswertungen",
-    icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-      </svg>
-    ),
-  },
-  {
-    segment: "eda",
-    label: "EDA",
-    icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
-      </svg>
-    ),
-  },
-  {
-    segment: "onboarding",
-    label: "Onboarding",
-    icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z" />
-      </svg>
-    ),
-  },
-  {
-    segment: "communications",
-    label: "Aussendungen",
-    icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-      </svg>
-    ),
-  },
-  {
-    segment: "referrals",
-    label: "Werbeprämien",
-    icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M12 8c-1.657 0-3 .672-3 1.5S10.343 11 12 11s3 .672 3 1.5-1.343 1.5-3 1.5m0-6V6m0 1c1.11 0 2.08.402 2.599 1M12 15v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
-    ),
-  },
-  {
-    segment: "documents",
-    label: "Dokumente",
-    icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
-      </svg>
-    ),
-  },
-  {
-    segment: "accounting",
-    label: "Buchhaltungsexport",
-    icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M12 10v6m0 0l-3-3m3 3l3-3M3 17V7a2 2 0 012-2h6l2 2h6a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" />
-      </svg>
-    ),
-  },
-  {
-    segment: "ea",
-    label: "E/A-Buchhaltung",
-    icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
-      </svg>
-    ),
-    children: [
-      { segment: "ea/buchungen", label: "Journal" },
-      { segment: "ea/buchungen/neu", label: "Buchung erfassen" },
-      { segment: "ea/konten", label: "Kontenplan" },
-      { segment: "ea/saldenliste", label: "Saldenliste" },
-      { segment: "ea/jahresabschluss", label: "Jahresabschluss" },
-      { segment: "ea/uva", label: "UVA" },
-      { segment: "ea/erklaerungen", label: "Jahreserklärungen" },
-      { segment: "ea/import", label: "Rechnungsimport" },
-      { segment: "ea/bank", label: "Bankimport" },
-      { segment: "ea/changelog", label: "Audit-Trail" },
-      { segment: "ea/settings", label: "E/A-Einstellungen" },
-    ],
-  },
-  {
-    segment: "settings",
-    label: "Einstellungen",
-    icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-      </svg>
-    ),
-  },
-];
+function GroupLabel({ children }: { children: React.ReactNode }) {
+  return (
+    <p className="px-3 pt-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">{children}</p>
+  );
+}
 
 function EEGSwitcher({ currentId, currentName, eegs, loading }: {
   currentId: string;
@@ -272,7 +155,6 @@ export default function Nav({ session }: NavProps) {
   const isAdmin = session.role === "admin";
   const [searchOpen, setSearchOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
 
   const userName = session.user?.name || session.user?.email || "Benutzer";
   const userInitials = userName
@@ -283,29 +165,37 @@ export default function Nav({ session }: NavProps) {
     .slice(0, 2);
 
   // Detect current EEG from path
-  const eegMatch = pathname.match(/^\/eegs\/([^/]+)/);
-  const currentEegId = eegMatch ? eegMatch[1] : null;
+  const searchParams = useSearchParams();
+  const eegOrt = eegRestpfad(pathname);
+  const currentEegId = eegOrt ? eegOrt.eegId : null;
+  const rest = eegOrt?.rest ?? "";
+  const inSettings = !!eegOrt && istEinstellungsseite(rest);
+  const aktiverBereich = eegOrt ? findeOrt(rest)?.bereich.key : undefined;
+  const aktiveEinstellung = inSettings ? findeEinstellung(rest, searchParams.get("tab")) : null;
 
-  // Auto-expand groups whose children match the current path
+  // Schalter je EEG (Einstellungen › Funktionen); bis sie geladen sind, bleiben optionale Punkte verborgen.
+  const [funktionen, setFunktionen] = useState<{ eegId: string; stand: FunktionenStand; nowcast: boolean } | null>(null);
   useEffect(() => {
     if (!currentEegId) return;
-    const toExpand = new Set<string>();
-    for (const item of EEG_NAV) {
-      if (item.children) {
-        const anyChildActive = item.children.some((child) =>
-          pathname.startsWith(`/eegs/${currentEegId}/${child.segment}`)
-        );
-        if (anyChildActive) toExpand.add(item.segment);
-      }
-    }
-    if (toExpand.size > 0) {
-      setExpandedGroups((prev) => {
-        const next = new Set(prev);
-        toExpand.forEach((s) => next.add(s));
-        return next;
-      });
-    }
-  }, [pathname, currentEegId]);
+    let abgebrochen = false;
+    const laden = () =>
+      fetch(`/api/eegs/${currentEegId}/funktionen`, { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+        .then((a: FunktionenAntwort | null) => {
+          if (!abgebrochen) setFunktionen({ eegId: currentEegId, stand: standAus(a), nowcast: a?.nowcast_verfuegbar ?? false });
+        });
+    laden();
+    window.addEventListener(FUNKTIONEN_GEAENDERT, laden);
+    return () => {
+      abgebrochen = true;
+      window.removeEventListener(FUNKTIONEN_GEAENDERT, laden);
+    };
+  }, [currentEegId]);
+  const stand: FunktionenStand = funktionen?.eegId === currentEegId ? funktionen.stand : {};
+  const nowcast = funktionen?.eegId === currentEegId ? funktionen.nowcast : false;
+  // Wartende Beitritte neben "Mitglieder"; nach jedem Seitenwechsel neu gezählt (z. B. nach dem Aufnehmen).
+  const offeneBeitritte = useOffeneBeitritte(currentEegId, stand.beitritte === true, pathname);
 
   // Close mobile nav on route change
   useEffect(() => {
@@ -420,153 +310,84 @@ export default function Nav({ session }: NavProps) {
               </button>
             </div>
 
-            {/* EEG sub-nav */}
-            <div className="px-3 space-y-0.5">
-              {EEG_NAV.map(({ segment, label, exact, icon, children }) => {
-                const href = `/eegs/${currentEegId}${segment ? `/${segment}` : ""}`;
-                const isActive = exact
-                  ? pathname === `/eegs/${currentEegId}`
-                  : pathname.startsWith(`/eegs/${currentEegId}/${segment}`);
-                const isExpanded = expandedGroups.has(segment);
-
-                if (children) {
-                  const anyChildActive = children.some((child) =>
-                    pathname.startsWith(`/eegs/${currentEegId}/${child.segment}`)
+            {inSettings ? (
+              /* Einstellungen: eigene Seitenleiste */
+              <div className="px-3 space-y-0.5">
+                <Link
+                  href={eegHref(currentEegId, "")}
+                  className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-slate-500 hover:bg-slate-50 hover:text-slate-900 transition-colors"
+                >
+                  <Icon name="zurueck" className="w-3.5 h-3.5" />
+                  Zurück zur Gemeinschaft
+                </Link>
+                <p className="px-3 pt-2 text-sm font-semibold text-slate-900">Einstellungen</p>
+                {EINSTELLUNGEN.map((g) => {
+                  const eintraege = g.eintraege.filter(
+                    (e) => istSichtbar(e.funktion, stand) && (!e.nurNowcast || nowcast)
                   );
-                  void anyChildActive; // used for auto-expand logic via useEffect
+                  if (eintraege.length === 0) return null;
                   return (
-                    <div key={segment}>
-                      <div className="flex items-center gap-0.5">
-                        <Link
-                          href={href}
-                          className={clsx(
-                            "flex-1 flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors",
-                            isActive
-                              ? "bg-blue-50 text-blue-700"
-                              : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                          )}
-                        >
-                          <span className={clsx("flex-shrink-0", isActive ? "text-blue-600" : "text-slate-400")}>
-                            {icon}
-                          </span>
-                          {label}
-                        </Link>
-                        <button
-                          onClick={() => setExpandedGroups((prev) => {
-                            const next = new Set(prev);
-                            if (next.has(segment)) next.delete(segment); else next.add(segment);
-                            return next;
-                          })}
-                          className={clsx(
-                            "flex-shrink-0 w-7 h-7 flex items-center justify-center rounded-lg transition-colors",
-                            isActive ? "text-blue-500 hover:bg-blue-100" : "text-slate-400 hover:bg-slate-100"
-                          )}
-                          aria-label={isExpanded ? "Einklappen" : "Ausklappen"}
-                        >
-                          <svg className={clsx("w-3.5 h-3.5 transition-transform", isExpanded && "rotate-180")} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                          </svg>
-                        </button>
-                      </div>
-                      {isExpanded && (
-                        <div className="ml-4 pl-3 border-l border-slate-200 mt-0.5 space-y-0.5">
-                          {children.map((child) => {
-                            const childHref = `/eegs/${currentEegId}/${child.segment}`;
-                            const childActive = pathname === childHref || pathname.startsWith(childHref + "/");
-                            return (
-                              <Link
-                                key={child.segment}
-                                href={childHref}
-                                className={clsx(
-                                  "block px-3 py-1.5 rounded-lg text-xs font-medium transition-colors",
-                                  childActive
-                                    ? "bg-blue-50 text-blue-700"
-                                    : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"
-                                )}
-                              >
-                                {child.label}
-                              </Link>
-                            );
-                          })}
-                        </div>
-                      )}
+                    <div key={g.label}>
+                      <GroupLabel>{g.label}</GroupLabel>
+                      {eintraege.map((e) => (
+                        <NavLink
+                          key={e.label}
+                          href={eegHref(currentEegId, e.pfad, e.tab)}
+                          label={e.label}
+                          active={aktiveEinstellung === e}
+                        />
+                      ))}
                     </div>
                   );
-                }
+                })}
+              </div>
+            ) : (
+              <>
+                <div className="px-3 space-y-0.5">
+                  {[null, ...GRUPPEN].map((gruppe) => {
+                    const punkte = BEREICHE.filter((b) => b.gruppe === gruppe)
+                      .map((b) => ({ b, href: bereichHref(currentEegId, b, stand) }))
+                      .filter((x): x is { b: typeof x.b; href: string } => x.href !== null);
+                    if (punkte.length === 0) return null;
+                    return (
+                      <div key={gruppe ?? "oben"}>
+                        {gruppe && <GroupLabel>{gruppe}</GroupLabel>}
+                        {punkte.map(({ b, href }) => (
+                          <NavLink
+                            key={b.key}
+                            href={href}
+                            label={b.label}
+                            icon={b.icon}
+                            active={aktiverBereich === b.key}
+                            marke={b.key === "mitglieder" ? (
+                              <ZahlMarke anzahl={offeneBeitritte} titel={`${offeneBeitritte} Beitritt(e) warten auf Prüfung`} />
+                            ) : undefined}
+                          />
+                        ))}
+                      </div>
+                    );
+                  })}
+                  <div className="pt-3">
+                    <NavLink
+                      href={eegHref(currentEegId, "settings")}
+                      label="Einstellungen"
+                      icon="einstellungen"
+                      active={false}
+                    />
+                  </div>
+                </div>
 
-                return (
-                  <Link
-                    key={segment}
-                    href={href}
-                    className={clsx(
-                      "flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors",
-                      isActive
-                        ? "bg-blue-50 text-blue-700"
-                        : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                    )}
-                  >
-                    <span className={clsx("flex-shrink-0", isActive ? "text-blue-600" : "text-slate-400")}>
-                      {icon}
-                    </span>
-                    {label}
-                  </Link>
-                );
-              })}
-            </div>
-
-            {/* Divider + global links */}
-            <div className="mx-3 my-3 border-t border-slate-100" />
-            <div className="px-3 space-y-0.5">
-              <Link
-                href="/eegs"
-                className={clsx(
-                  "flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors",
-                  pathname === "/eegs"
-                    ? "bg-blue-50 text-blue-700"
-                    : "text-slate-500 hover:bg-slate-50 hover:text-slate-900"
-                )}
-              >
-                <svg className="w-4 h-4 flex-shrink-0 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                    d="M4 6h16M4 10h16M4 14h16M4 18h16" />
-                </svg>
-                Alle Gemeinschaften
-              </Link>
-              {isAdmin && (
-                <Link
-                  href="/admin/users"
-                  className={clsx(
-                    "flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors",
-                    pathname.startsWith("/admin")
-                      ? "bg-blue-50 text-blue-700"
-                      : "text-slate-500 hover:bg-slate-50 hover:text-slate-900"
+                {/* Organisation (EEG-übergreifend) */}
+                <div className="mx-3 my-3 border-t border-slate-100" />
+                <div className="px-3 space-y-0.5">
+                  <GroupLabel>Organisation</GroupLabel>
+                  <NavLink href="/eegs" label="Alle Gemeinschaften" icon="liste" active={pathname === "/eegs"} muted />
+                  {isAdmin && (
+                    <NavLink href="/admin/users" label="Benutzerverwaltung" icon="benutzer" active={pathname.startsWith("/admin")} muted />
                   )}
-                >
-                  <svg className="w-4 h-4 flex-shrink-0 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                      d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
-                  </svg>
-                  Benutzerverwaltung
-                </Link>
-              )}
-              {isAdmin && (
-                <Link
-                  href="/admin/kundenkonten"
-                  className={clsx(
-                    "flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors",
-                    pathname.startsWith("/admin/kundenkonten")
-                      ? "bg-blue-50 text-blue-700"
-                      : "text-slate-500 hover:bg-slate-50 hover:text-slate-900"
-                  )}
-                >
-                  <svg className="w-4 h-4 flex-shrink-0 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                      d="M3 10h18M7 15h1m4 0h1m-9 4h16a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v9a2 2 0 002 2z" />
-                  </svg>
-                  Kundenkonten
-                </Link>
-              )}
-            </div>
+                </div>
+              </>
+            )}
           </>
         ) : (
           /* Global nav (not inside an EEG) */
@@ -604,24 +425,15 @@ export default function Nav({ session }: NavProps) {
                 ),
                 show: isAdmin,
               },
-              {
-                href: "/admin/kundenkonten",
-                label: "Kundenkonten",
-                icon: (
-                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                      d="M3 10h18M7 15h1m4 0h1m-9 4h16a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v9a2 2 0 002 2z" />
-                  </svg>
-                ),
-                show: isAdmin,
-              },
             ]
               .filter((l) => l.show)
               .map((link) => {
                 const isActive =
                   link.href === "/dashboard"
                     ? pathname === "/dashboard"
-                    : pathname.startsWith(link.href);
+                    : link.href === "/admin/users"
+                      ? pathname.startsWith("/admin")
+                      : pathname.startsWith(link.href);
                 return (
                   <Link
                     key={link.href}

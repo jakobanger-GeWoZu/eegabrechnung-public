@@ -1,5 +1,7 @@
 import { auth } from "@/lib/auth";
 import { getEEG } from "@/lib/api";
+import { ladeFunktionen, standAus, type FunktionenAntwort } from "@/lib/funktionen";
+import BereichRahmen from "@/components/bereich-rahmen";
 
 interface Props {
   children: React.ReactNode;
@@ -11,6 +13,7 @@ export default async function EEGLayout({ children, params }: Props) {
   const session = await auth();
 
   let isDemo = false;
+  let funktionen: FunktionenAntwort | null = null;
   if (session?.accessToken) {
     try {
       const eeg = await getEEG(session.accessToken, eegId);
@@ -18,6 +21,7 @@ export default async function EEGLayout({ children, params }: Props) {
     } catch {
       // ignore — page will handle its own error
     }
+    funktionen = await ladeFunktionen(session.accessToken, eegId);
   }
 
   return (
@@ -27,7 +31,7 @@ export default async function EEGLayout({ children, params }: Props) {
           Demo-Modus — Keine E-Mails oder EDA-Nachrichten werden versendet. Daten werden nachts zurückgesetzt.
         </div>
       )}
-      {children}
+      <BereichRahmen stand={standAus(funktionen)}>{children}</BereichRahmen>
     </>
   );
 }

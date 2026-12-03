@@ -11,6 +11,7 @@ import { TeilnahmefaktorSection } from "./TeilnahmefaktorSection";
 import { ZaehlpunktAbmeldenSection } from "./ZaehlpunktAbmeldenSection";
 import { MeterPointStatusBadge } from "@/components/meter-point-status-badge";
 import { eegDisplayName } from "@/lib/eeg-display-name";
+import { ladeFunktionen, standAus } from "@/lib/funktionen";
 
 interface Props {
   params: Promise<{ eegId: string; memberId: string; meterPointId: string }>;
@@ -139,6 +140,9 @@ export default async function EditMeterPointPage({ params, searchParams }: Props
   const abgemeldetAmValue = mp.abgemeldet_am
     ? mp.abgemeldet_am.slice(0, 10)
     : "";
+
+  // EDA ausgeschaltet (Einstellungen › Funktionen): Teilnahmefaktor-Änderung und Abmeldung beim Netzbetreiber ausblenden.
+  const edaAktiv = standAus(await ladeFunktionen(session.accessToken!, eegId)).eda !== false;
 
   const mpShort = member.meter_points?.find((m) => m.id === meterPointId);
   const currentFactor = mpShort?.participation_factor ?? 100;
@@ -429,6 +433,7 @@ export default async function EditMeterPointPage({ params, searchParams }: Props
         </div>
       </form>
 
+      {edaAktiv && (<>
       <div className="border-t border-slate-200 mx-6" />
 
       <div className="p-6">
@@ -440,8 +445,9 @@ export default async function EditMeterPointPage({ params, searchParams }: Props
           currentValidFrom={member.meter_points?.find((m) => m.id === meterPointId)?.factor_valid_from}
         />
       </div>
+      </>)}
 
-      {eeg.eda_marktpartner_id && eeg.eda_netzbetreiber_id && mp.consent_id && !mp.abgemeldet_am && !eeg.is_demo && (
+      {edaAktiv && eeg.eda_marktpartner_id && eeg.eda_netzbetreiber_id && mp.consent_id && !mp.abgemeldet_am && !eeg.is_demo && (
         <ZaehlpunktAbmeldenSection eegId={eegId} zaehlpunkt={mp.zaehlpunkt} />
       )}
       </div>
