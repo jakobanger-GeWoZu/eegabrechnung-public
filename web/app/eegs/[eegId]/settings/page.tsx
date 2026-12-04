@@ -12,6 +12,7 @@ import { parseDecimalInput } from "@/lib/decimal-input";
 import { DeleteEEGSection } from "@/components/delete-eeg-section";
 import LogoUpload from "./LogoUpload";
 import NowcastFreigabe from "./NowcastFreigabe";
+import EdaPortalZugang from "./EdaPortalZugang";
 import { getLoadPeakSettings, listPortalExtensions, updateLoadPeakSettings } from "@/lib/api";
 import PortalExtensions from "./PortalExtensions";
 import InvoiceDesignPreview from "./InvoiceDesignPreview";
@@ -1794,6 +1795,8 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
           </div>
         )}
       </form>
+
+      {activeTab === "eda" && <EdaPortalZugang eegId={eegId} istAdmin={session.role === "admin"} />}
 
       {activeTab === "nowcast" && nowcast && (
         <NowcastFreigabe eegId={eegId} status={nowcastFreigabe} istAdmin={session.role === "admin"} />
