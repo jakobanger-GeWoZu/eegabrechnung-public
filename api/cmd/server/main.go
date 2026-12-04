@@ -365,6 +365,9 @@ func main() {
 		}
 		r.Get("/eegs/{eegID}/mail-settings", eegHandler.GetMailSettings)
 		r.Put("/eegs/{eegID}/mail-settings", eegHandler.PutMailSettings)
+		// Schalter für optionale Funktionen (Einstellungen › Funktionen, docs/navigation.md).
+		r.Get("/eegs/{eegID}/funktionen", eegHandler.GetFunktionen)
+		r.Put("/eegs/{eegID}/funktionen", eegHandler.PutFunktion)
 		r.Delete("/eegs/{eegID}", eegHandler.DeleteEEG)
 		r.Get("/eegs/{eegID}/members", eegHandler.ListMembers)
 
