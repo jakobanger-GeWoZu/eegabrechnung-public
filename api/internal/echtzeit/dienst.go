@@ -245,9 +245,11 @@ func (d *Dienst) takt(ctx context.Context) {
 		d.log.Error("echtzeit: EEGs lesen", "error", err)
 		return
 	}
+	verbunden := map[uuid.UUID]bool{}
 	if d.mqtt != nil {
 		for _, id := range d.mqtt.Verbunden() {
 			d.sp.abrufMerken(ctx, id)
+			verbunden[id] = true
 		}
 	}
 	for _, id := range ids {
@@ -270,7 +272,8 @@ func (d *Dienst) takt(ctx context.Context) {
 			continue
 		}
 		for _, g := range gs {
-			if s, err := d.signal(ctx, g, false); err == nil {
+			// Nur verbundene Geräte zählen als Abrufer.
+			if s, err := d.signal(ctx, g, verbunden[g.ID]); err == nil {
 				d.mqtt.Signal(g, s)
 			}
 		}
@@ -335,9 +338,8 @@ func (d *Dienst) signal(ctx context.Context, g Geraet, abruf bool) (Signal, erro
 	iv := IntervallBeginn(jetzt)
 	if abruf {
 		d.sp.abrufMerken(ctx, g.ID)
-		g.LetzterAbruf = &jetzt
 	}
-	z, err := d.zuteilung(ctx, g, iv, jetzt)
+	z, err := d.zuteilung(ctx, g, iv, jetzt, abruf)
 	if err != nil {
 		return Signal{}, err
 	}
@@ -419,9 +421,9 @@ type zuteilungErgebnis struct {
 
 // zuteilung legt die Zusagen einer Viertelstunde beim ersten Bedarf fest und liefert
 // die des Geräts. Festgelegte Zusagen ändern sich nicht mehr. Ein Gerät, das erst
-// danach dazukommt, bekommt nur, was noch übrig ist. So bleibt die Summe aller
+// danach dazukommt (nachzuegler: es ruft selbst ab), bekommt nur, was noch übrig ist. So bleibt die Summe aller
 // Zusagen immer höchstens so groß wie der gesicherte Überschuss.
-func (d *Dienst) zuteilung(ctx context.Context, g Geraet, iv, jetzt time.Time) (zuteilungErgebnis, error) {
+func (d *Dienst) zuteilung(ctx context.Context, g Geraet, iv, jetzt time.Time, nachzuegler bool) (zuteilungErgebnis, error) {
 	var z zuteilungErgebnis
 	tx, err := d.sp.db.Begin(ctx)
 	if err != nil {
@@ -470,6 +472,10 @@ func (d *Dienst) zuteilung(ctx context.Context, g Geraet, iv, jetzt time.Time) (
 	}
 	err = tx.QueryRow(ctx, `SELECT kw_90, kw_99 FROM echtzeit_zuteilung WHERE eeg_id = $1 AND intervall = $2 AND geraet_id = $3`,
 		g.EEGID, iv, g.ID).Scan(&z.kw90, &z.kw99)
+	if errors.Is(err, pgx.ErrNoRows) && !nachzuegler {
+		// Nur Anzeige (Portal, Verwaltung): ein Gerät, das selbst nicht abruft, bekommt nichts.
+		return z, tx.Commit(ctx)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Nachzügler: nur der Rest.
 		var s90, s99 float64
