@@ -4,6 +4,10 @@ import (
 	"math"
 	"sort"
 	"time"
+
+	// Zeitzonendaten einbetten: das Alpine-Image hat keine, und das Werkzeug
+	// echtzeit-testdaten bindet kein anderes Paket ein, das sie mitbringt.
+	_ "time/tzdata"
 )
 
 // Wien ist die Zeitzone, in der Tageszeit und Kalendertag gerechnet werden.
