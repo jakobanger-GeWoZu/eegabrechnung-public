@@ -16,6 +16,7 @@ const MONTHS = ["Jan","Feb","Mär","Apr","Mai","Jun","Jul","Aug","Sep","Okt","No
 
 // Tab „Lastspitze“ (nur, wenn die EEG ihn zeigt und das Mitglied einen Verbrauchs-Zählpunkt hat).
 const PortalLoadPeak = dynamic(() => import("./PortalLoadPeak"), { ssr: false });
+const PortalEchtzeit = dynamic(() => import("./PortalEchtzeit"), { ssr: false });
 const PortalExtensionFrame = dynamic(() => import("./PortalExtensionFrame"), { ssr: false });
 const PortalAppConnect = dynamic(() => import("./PortalAppConnect"), { ssr: false });
 
@@ -153,13 +154,15 @@ interface Props {
   extensions?: PortalExtensionTab[];
   // App-Schnittstelle Stufe 1: tab "App verbinden" (APP_INTERFACE_ENABLED). Default off.
   appConnectEnabled?: boolean;
+  // Echtzeit, Prognose und Steuersignal: Reiter „Jetzt“ (ECHTZEIT_ENABLED + Schalter der EEG). Default off.
+  echtzeitEnabled?: boolean;
 }
 
 type PortalTab =
-  | "energy" | "community" | "lastspitze" | "invoices" | "downloads" | "zaehlpunkte" | "werben" | "app" | "profil"
+  | "energy" | "jetzt" | "community" | "lastspitze" | "invoices" | "downloads" | "zaehlpunkte" | "werben" | "app" | "profil"
   | `ext:${string}`;
 
-export default function PortalDashboardClient({ member, eeg, invoices, documents, meterPoints, showFullEnergy, showCommunityStats, hasPassword, referral, loadPeaksEnabled = false, loadPeakInfoUrl = "", extensions = [], appConnectEnabled = false }: Props) {
+export default function PortalDashboardClient({ member, eeg, invoices, documents, meterPoints, showFullEnergy, showCommunityStats, hasPassword, referral, loadPeaksEnabled = false, loadPeakInfoUrl = "", extensions = [], appConnectEnabled = false, echtzeitEnabled = false }: Props) {
   const [activeTab, setActiveTab] = useState<PortalTab>("energy");
   const activeExtension = activeTab.startsWith("ext:")
     ? extensions.find((x) => `ext:${x.id}` === activeTab) ?? null
@@ -524,6 +527,16 @@ export default function PortalDashboardClient({ member, eeg, invoices, documents
           >
             Energiedaten
           </button>
+          {echtzeitEnabled && (
+            <button
+              onClick={() => setActiveTab("jetzt")}
+              className={`px-4 py-1.5 text-sm font-medium rounded-md transition-colors ${
+                activeTab === "jetzt" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Jetzt
+            </button>
+          )}
           {showCommunityStats && (
             <button
               onClick={() => setActiveTab("community")}
@@ -779,6 +792,8 @@ export default function PortalDashboardClient({ member, eeg, invoices, documents
             <PortalCommunityStats />
           </div>
         )}
+
+        {activeTab === "jetzt" && echtzeitEnabled && <PortalEchtzeit />}
 
         {/* Lastspitze Tab */}
         {activeTab === "lastspitze" && showLoadPeak && <PortalLoadPeak infoUrl={loadPeakInfoUrl} />}

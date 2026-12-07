@@ -15,6 +15,7 @@ import NowcastFreigabe from "./NowcastFreigabe";
 import EdaPortalZugang from "./EdaPortalZugang";
 import { getLoadPeakSettings, listPortalExtensions, updateLoadPeakSettings } from "@/lib/api";
 import PortalExtensions from "./PortalExtensions";
+import EchtzeitEinstellungen from "./EchtzeitEinstellungen";
 import InvoiceDesignPreview from "./InvoiceDesignPreview";
 import InvoiceEmailTextFields from "./InvoiceEmailTextFields";
 import EdaShareTypeField from "./EdaShareTypeField";
@@ -1805,6 +1806,7 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
       {activeTab === "portal" && portalExtensions && (
         <PortalExtensions eegId={eegId} extensions={portalExtensions} isAdmin={session.role === "admin"} />
       )}
+      {activeTab === "portal" && <EchtzeitEinstellungen eegId={eegId} />}
       {activeTab === "portal" && portalExtensionsError && (
         <div className="mt-6 max-w-2xl p-4 rounded-lg bg-red-50 border border-red-200 text-sm text-red-800">
           Portal-Erweiterungen konnten nicht geladen werden. Bitte die Seite neu laden.
