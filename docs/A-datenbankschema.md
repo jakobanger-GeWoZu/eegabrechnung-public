@@ -336,7 +336,7 @@ EDA-Prozesse für die Kommunikation mit dem Netzbetreiber (MaKo XML).
 |--------|-----|-------------|
 | `id` | UUID PK | Primärschlüssel |
 | `eeg_id` | UUID FK | Zugehörige EEG |
-| `process_type` | TEXT | `EC_REQ_ONL` · `EC_PRTFACT_CHG` · `CM_REV_SP` · `EC_REQ_PT` · `EC_PODLIST` |
+| `process_type` | TEXT | `EC_REQ_ONL` · `EC_PRTFACT_CHG` · `CM_REV_SP` · `CR_REQ_PT` · `EC_PODLIST` |
 | `status` | TEXT | `pending` · `sent` · `first_confirmed` · `confirmed` · `completed` · `rejected` · `error` |
 | `conversation_id` | TEXT | MaKo Konversations-ID |
 | `meter_point_id` | UUID FK | Betroffener Zählpunkt |

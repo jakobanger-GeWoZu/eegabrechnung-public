@@ -133,7 +133,7 @@ Aktuell ist in `eegabrechnung` nur das dynamische Aufteilungsmodell implementier
 
 Zu jedem Zählpunkt können interne **Notizen** hinterlegt werden — z.B. „Zähler wurde am 15.3. getauscht", „Netzbetreiber meldet Probleme", Kontaktperson beim NB. Die Notizen sind nur für den EEG-Administrator sichtbar und erscheinen auf der Mitglieds-Detailseite.
 
-Über `PUT /api/v1/eegs/{eegId}/members/{memberId}/meter-points/{mpId}` wird das Feld `notes` mitgeschickt.
+Über `PUT /api/v1/eegs/{eegId}/meter-points/{meterPointId}` wird das Feld `notes` mitgeschickt.
 
 ### Zählpunkt-Adresse (optional)
 

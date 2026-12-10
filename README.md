@@ -232,7 +232,7 @@ Fachlich wichtig: Die Abmeldung erfolgt ausschließlich über den Zustimmungswid
 
 Neben E-Mail kann je EEG PONTON X/P (AS4) gewählt werden. Der Messenger läuft samt eigener Datenbank über das Compose-Profil `ponton` und empfängt wahlweise selbst oder über den separaten Listener (Profil `ponton-listener`). Die Einrichtung beschreibt [docs/11-eda.md](docs/11-eda.md).
 
-Stand: Das Compose-Setup startet, Verwaltungsoberfläche und Empfangsport sind erreichbar. Unsere Anbindung ist gegen eine Nachbildung des dokumentierten Http Adapters getestet. Ein Nachrichtenaustausch über einen lizenzierten Messenger mit der EDA ist **noch nicht erprobt**; dafür braucht es Lizenz, Zertifikate und die Freischaltung durch die EDA.
+Stand: Der Nachrichtenaustausch über den Messenger ist im Betrieb erprobt (Dezember 2026): Eine Zählpunktlisten-Anfrage ging über den Messenger an den Netzbetreiber, wurde quittiert, und die Antwort wurde über den Http Adapter vom Worker verarbeitet. Je EEG ist der Übertragungsweg einzeln wählbar, bestehende EEGs bleiben unverändert bei E-Mail. Voraussetzungen sind eine Messenger-Lizenz, Partner und Zertifikate je Marktpartner-ID und die Freischaltung durch die EDA; ein neu angelegter Partner wird von der EDA teils erst nach einiger Zeit akzeptiert, der Messenger wiederholt den Versand bis dahin selbst. Die exakten `X-MessageType`-Werte der EDA-SchemaSets sind weiter nicht geprüft (der Messenger erkennt den Typ am Namespace).
 
 ## Architektur in Kurzform
 

@@ -24,7 +24,7 @@ EDA (Elektronischer Datenaustausch) ist der standardisierte XML-basierte Nachric
 | `EC_REQ_ONL` | Anmeldung eines Zählpunkts bei der EEG | `POST /eda/anmeldung` |
 | `CM_REV_SP` | Widerruf/Abmeldung eines Zählpunkts | `POST /eda/widerruf` |
 | `EC_PRTFACT_CHG` | Änderung des Teilnahmefaktors eines Zählpunkts | `POST /eda/teilnahmefaktor` |
-| `EC_REQ_PT` | Datenanforderung (historische Verbrauchsdaten) | `POST /eda/zaehlerstandsgang` |
+| `CR_REQ_PT` | Datenanforderung (historische Verbrauchsdaten) | `POST /eda/zaehlerstandsgang` |
 | `EC_PODLIST` | Zählpunktliste vom Netzbetreiber | intern |
 
 ---
@@ -146,9 +146,11 @@ Worker spricht ausschließlich den **Http Adapter** des Messengers (HTTP Basic, 
 
 #### Eigenen PONTON X/P aufsetzen — Schritt für Schritt
 
-Stand: Messenger/Listener 5.3.0. Die Schritte 1–5 sind so durchgespielt. Ab der Lizenzaktivierung ist die
-Anleitung aus den PONTON-Handbüchern abgeleitet und **noch nicht erprobt** (kein Zertifikat, keine Lizenz,
-kein Nachrichtenaustausch). `example.at` durch die eigene Domain ersetzen.
+Stand: Messenger/Listener 5.3.0. Die Schritte sind durchgespielt und **im Betrieb erprobt** (2026-12-10):
+Eine Nachricht (`EC_PODLIST`) ging über den Messenger an den Netzbetreiber, wurde quittiert, und die Antwort kam
+über den Http Adapter zurück in den Worker. Schritt 9 (Partner, Agreements, Http Adapter) ist mit eigenen
+Beobachtungen ergänzt; die Abschnitte zu Listener-Variante und Zertifikatsanträgen folgen weitgehend den
+PONTON-Handbüchern. `example.at` durch die eigene Domain ersetzen.
 
 **Vorab besorgen**
 
@@ -239,6 +241,18 @@ Der Messenger übernimmt dabei die Listener-Zertifikate in seine Datenbank.
 
 **6. Lizenz aktivieren**
 
+Die Aktivierung läuft gegen `https://sia.edanet.at/webactivation/HttpListener`; derselbe Host nimmt später auch
+die AS4-Nachrichten an (`https://sia.edanet.at/<Netzbetreiber-ID>/SoapListener`). Das Zertifikat stammt aus einer
+eigenen CA, nicht öffentlich signiert.
+
+**Voraussetzung: Die öffentliche IP des Servers, auf dem der Messenger läuft, muss die Firma PONTON in ihrer
+Firewall freischalten.** Ohne Freischaltung kommt zwar die TCP/TLS-Verbindung auf Port 443 zustande (`curl` und ein
+Port-Test sind erfolgreich), der Messenger bekommt aber nur eine HTML-Fehlerseite und meldet
+`Problem while contacting activation server … HTTP(S) transmission failed` bzw. `Could not download activation`.
+Ein erreichbarer Port 443 ist daher **kein** Beleg für eine freigeschaltete IP. Die IP bei PONTON frühzeitig melden
+(sie ändert sich mit dem Server) und nach einem Serverumzug erneut freischalten lassen. Ausgehend genügt 443,
+eingehend ist für die Aktivierung nichts nötig.
+
 Test (bis 60 Tage): *Messenger › Activation › Mail Activation Request*, Text samt BEGIN/END-Zeilen an
 `activation@ponton.de`, Antwort über *Install Activation/License* einfügen. Die Frist erst starten, wenn
 Zertifikate und Zugang absehbar sind. Produktivlizenzen werden über denselben Dialog installiert.
@@ -268,9 +282,39 @@ Welche Partner-ID für das Partner-Zertifikat gilt, vorab mit EDA/PONTON klären
    Partner-ID und das Partner-Zertifikat.
 2. **Remote-Partner / Agreements**: Netzbetreiber (`AT…`) bzw. Marktplattform mit Agreement (Vorlage „EDA“),
    „Create/Process Energylink XML format“ aktivieren.
-3. **Http Adapter**: *Server Connector* mit Service `HTTP_ADAPTER` und Port (z. B. 8081) anlegen, unter
-   *Http Adapter* einen Adapter mit demselben Port erstellen, Benutzer mit Rolle „HTTP-Adapter“ anlegen,
-   **Messenger neu starten**. Swagger: `http://<host>:8081/httpadapter/swagger-ui/index.html`.
+3. **Http Adapter** (am 2026-12-10 so eingerichtet, Login und Leerabruf geprüft):
+   1. *Server Connector* mit Service `HTTP_ADAPTER` und Port `8081` anlegen (Protokoll HTTP genügt, der Port
+      ist nicht nach außen gemappt, der Worker erreicht ihn im Docker-Netz). Keinen weiteren Service (vor allem nicht
+      `LISTENERS`) mitauswählen.
+   2. *Http Adapter*: Adapter-ID frei wählbar (hier `eegabrechnung`, der Worker nutzt sie nicht), **Port wie am
+      Connector (`8081`)**. Die vier Ordner (Arbeits-, Eingangs-, Ausgangs-, Bestätigungsordner) stehen standardmäßig
+      unter `$PONTONXP_HOME/httpadapter_8081/…`. `$PONTONXP_HOME` ist im Container nicht gesetzt; diese Ordner
+      liegen dann **nicht in einem Volume** (gemountet sind nur `config`, `data`, `addons`) und gehen beim
+      Neuerstellen des Containers samt unzugestellten Nachrichten verloren. Deshalb unter `data` ablegen, hier
+      `/dist-messenger/data/httpadapter_8081/{work,inbound,outbound,ack}` (der Messenger legt die Ordner selbst an).
+   3. **Eigenen Benutzer** mit der Rolle „HTTP-Adapter“ anlegen (nicht `xpadmin`, siehe Tabelle unten). Passwort
+      ohne `'` und `"` wählen; enthält es `#`, in der `.env` in einfache Anführungszeichen setzen.
+   4. **Messenger neu starten.** Beim Start steht im Log `HTTP Adapter '<id>' loaded on port 8081.`
+   Swagger: `http://<host>:8081/httpadapter/swagger-ui/index.html` (nur aus dem Docker-Netz).
+   Test aus dem Worker-Container (BusyBox-`wget` kennt kein `--password`, daher Header):
+   ```bash
+   AUTH=$(python3 -I -c "import base64;print(base64.b64encode(b'<user>:<passwort>').decode())")
+   docker exec eegabrechnung-eegabrechnung-eda-worker-1 sh -c \
+     "wget -S -qO- -T5 --header 'Authorization: Basic $AUTH' http://ponton-xp:8081/httpadapter/inbound"
+   ```
+   **404 = angemeldet, keine Dokumente** (Soll-Ergebnis im Leerlauf, der Transport wertet 404 als „leer“).
+
+   | Antwort | Bedeutung |
+   |---|---|
+   | `Connection refused` | Server Connector/Http Adapter fehlt oder Messenger nach dem Anlegen nicht neu gestartet |
+   | `401` | Benutzer/Passwort falsch **oder Passwort abgelaufen**. Der Grund steht im Messenger-Log: `docker logs eegabrechnung-ponton-xp-1 \| grep AuthenticationEvents` (`Password is expired`, `Password was incorrect`) |
+   | `403` | Anmeldung gültig, aber Rolle „HTTP-Adapter“ fehlt (so bei `xpadmin`) |
+   | `404` | Anmeldung und Rolle in Ordnung, keine Dokumente bereit |
+
+   **Stolperstein Passwortablauf:** Vom Admin gesetzte Passwörter laufen **sofort** ab (Ablaufzeit = Zeitpunkt des
+   Setzens, `Login failed: Password is expired`). Jedes in der GUI neu vergebene Passwort ist damit unbrauchbar, bis
+   der Benutzer es selbst ändert bzw. die Ablaufzeit am Benutzer zurückgenommen wird. Am 2026-12-10 half es erst, den
+   Ablauf in der Benutzerverwaltung abzustellen; danach reagierte der Adapter mit 404.
 4. Öffentliche Empfangsadresse (`https://as4.example.at`) bei EDA/den Partnern hinterlegen.
 
 **10. Worker umstellen** (siehe unten). Zuerst mit einer einzelnen EEG beginnen.
@@ -291,6 +335,16 @@ und in den **EEG-Einstellungen › EDA** den „Übertragungsweg der EDA-Nachric
 *PONTON X/P Messenger* stellen (`PUT /api/v1/eegs/{eegID}/eda-transport`, braucht die Marktpartner-ID der EEG).
 Für EEGs auf PONTON wird das IMAP-Postfach nicht mehr abgefragt; Nachrichten, die danach noch per E-Mail eintreffen,
 werden nicht mehr verarbeitet. Zum Zurückstellen auf *E-Mail* genügt dieselbe Einstellung.
+
+Der Worker pollt den Messenger nur, wenn mindestens eine EEG auf PONTON steht (Hybrid). Stand 2026-12-10: Zugangsdaten
+in der `.env` eingetragen, zwei EEGs (Wiener Neustadt Ost und Nord) auf PONTON, der Rest auf `MAIL`. Der Roundtrip ist
+an Ost belegt. Neue EEGs zuerst einzeln umstellen, die Produktiv-EEG (eegwn) erst danach.
+
+**Neuer lokaler Partner, neues Zertifikat:** Der Messenger fordert das Partner-Zertifikat eines lokalen Partners beim
+Anlegen automatisch an. Solange die EDA es nicht kennt, bleibt die Nachricht im Messenger und wird jede Minute
+erneut versucht (Messenger-Log: `Transmission failed due to authorisation problems: Unknown client certificate for
+EDA: /CN=<Marktpartner-ID>…`). Der Prozess steht in eegabrechnung bis dahin auf `sent`. Es braucht dann keine
+Aktion im Worker: sobald die EDA das Zertifikat kennt, geht die Nachricht von selbst raus.
 
 Hinweis: Solange keine EEG auf PONTON steht, ist der Worker ohne Messenger-Verkehr — eine gesetzte `EDA_PONTON_URL`
 verursacht dann weder Abrufe noch Fehler.
@@ -325,6 +379,12 @@ Die Tabelle `eda_worker_status` (Singleton) enthält den Gesundheitszustand des 
 
 Der Worker fetcht IMAP-Nachrichten mit `BODY.PEEK[]` (Peek=true). Ohne Peek würde IMAP die Nachrichten automatisch als `\Seen` markieren. Falls der Worker danach abstürzt oder ein Timeout auftritt, bevor er die Nachrichten explizit als gelesen markiert hat, gehen diese Nachrichten **dauerhaft verloren** — der nächste Poll findet keine ungelesenen Nachrichten und Prozesse bleiben auf „sent" stecken.
 
+### „Gelesen" erst nach dem Speichern
+
+Der Abruf (`MailTransport.Poll`) markiert nichts. Der Worker speichert jede Nachricht und markiert danach genau jene als `\Seen`, die in der Datenbank stehen (`MailTransport.MarkSeen`): neu in `eda_messages` gespeichert, dort schon vorhanden (Duplikat nach `message_id`) oder, wenn das Speichern scheiterte, zumindest samt Inhalt in `eda_errors` abgelegt. Alles andere bleibt im Postfach ungelesen und kommt mit dem nächsten Abruf wieder. Wird der Worker mitten in einem Stapel beendet, verliert er die Datenbank oder läuft das Zeitbudget des Abrufs (120 s) ab, geht deshalb keine Nachricht verloren.
+
+Scheitert nur das Markieren (etwa weil das Postfach kurz nicht erreichbar ist), holt der nächste Abruf die Nachrichten erneut; die Duplikatprüfung überspringt sie und markiert sie dann. Im Log steht dazu `failed to mark stored messages as seen` bzw. `inbound messages not stored — left unread for the next poll`. Eine Nachricht, die die Datenbank in beiden Tabellen ablehnt, bleibt ungelesen und erscheint bei jedem Abruf wieder im Log, statt still zu verschwinden.
+
 ### Test-Worker-Konflikt (FILE-Modus)
 
 <div class="warning">Der Test-Worker (`eegabrechnung-eegabrechnung-eda-worker-test-1`, FILE-Modus) teilt dieselbe PostgreSQL-Datenbank mit dem Produktions-MAIL-Worker. Beide benutzen `FOR UPDATE SKIP LOCKED` — wer zuerst pollt, bekommt den Job. Symptom: Prozesse als "sent" markiert, leeres Subject, kein SMTP-Versand, keine edanet-Antwort. **Test-Worker immer stoppen bevor der MAIL-Worker gestartet wird:**
@@ -347,7 +407,7 @@ EC_REQ_ONL `valid_from` muss **mindestens morgen und maximal 30 Tage in der Zuku
 | `api/internal/eda/transport/file.go` | FILE-Transport-Implementierung |
 | `api/internal/eda/transport/mail.go` | MAIL-Transport (IMAP-Polling + SMTP-Versand) |
 | `api/internal/eda/xml/cmrequest_builder.go` | Aufbau der ausgehenden CMRequest-XML (EC_REQ_ONL) |
-| `api/internal/eda/xml/cprequest_builder.go` | Aufbau der ausgehenden CPRequest-XML (EC_REQ_PT, EC_PODLIST) |
+| `api/internal/eda/xml/cprequest_builder.go` | Aufbau der ausgehenden CPRequest-XML (CR_REQ_PT, EC_PODLIST) |
 | `api/internal/eda/xml/ecmplist_builder.go` | Aufbau der ausgehenden ECMPList-XML (EC_PRTFACT_CHG) |
 | `api/internal/eda/xml/cmrevoke_builder.go` | Aufbau der ausgehenden CMRevoke-XML (CM_REV_SP) |
 | `api/internal/eda/xml/cpdocument_parser.go` | Parsing eingehender CPDocument-Bestätigungen |

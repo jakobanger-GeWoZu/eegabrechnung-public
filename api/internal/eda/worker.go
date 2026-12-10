@@ -348,13 +348,43 @@ func (w *Worker) pollMailboxGroup(ctx context.Context, group []*domain.EEG) {
 		w.log.Error("IMAP poll failed", "eeg_id", primary.ID, "eeg_name", primary.Name, "error", err)
 		return
 	}
-	if err := w.processInboundMessages(ctx, msgs); err != nil {
-		w.log.Error("processInboundMessages failed", "eeg_id", primary.ID, "eeg_name", primary.Name, "error", err)
+	if len(msgs) == 0 {
+		return
+	}
+	persisted := w.processInbound(ctx, msgs)
+
+	// Only what is in the database is marked as \Seen. Everything else stays unread
+	// in the mailbox and comes back with the next poll: a worker that is stopped,
+	// loses the database or runs out of its time budget in the middle of a batch
+	// loses no message. The marking itself must not depend on ctx, which may be
+	// the very thing that ended the batch (shutdown, inbound deadline).
+	if left := len(msgs) - len(persisted); left > 0 {
+		w.log.Warn("inbound messages not stored — left unread for the next poll",
+			"eeg_id", primary.ID, "eeg_name", primary.Name, "count", left)
+	}
+	ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := mt.MarkSeen(ackCtx, persisted); err != nil {
+		// Harmless: they are fetched again and skipped as duplicates, then marked.
+		w.log.Warn("failed to mark stored messages as seen — they will be fetched again and skipped as duplicates",
+			"eeg_id", primary.ID, "eeg_name", primary.Name, "count", len(persisted), "error", err)
 	}
 }
 
 // processInboundMessages handles a slice of inbound messages from any transport.
 func (w *Worker) processInboundMessages(ctx context.Context, msgs []*types.Message) error {
+	w.processInbound(ctx, msgs)
+	return nil
+}
+
+// processInbound stores and routes inbound messages and returns the ones that are
+// persisted: stored in eda_messages now, already there (duplicate), or — if the
+// insert failed — at least recorded with their payload in eda_errors. A transport
+// that can acknowledge per message (MAIL: \Seen) acknowledges exactly these.
+// Whether the routing after the insert succeeded does not matter here: the
+// message is in the database either way.
+func (w *Worker) processInbound(ctx context.Context, msgs []*types.Message) []*types.Message {
+	persisted := make([]*types.Message, 0, len(msgs))
 
 	for _, msg := range msgs {
 		// DUPL deduplication: skip if we already processed this MessageID.
@@ -364,6 +394,7 @@ func (w *Worker) processInboundMessages(ctx context.Context, msgs []*types.Messa
 				w.log.Warn("DUPL check failed", "message_id", msg.ID, "error", dupErr)
 			} else if dup {
 				w.log.Info("skipping duplicate inbound message", "message_id", msg.ID)
+				persisted = append(persisted, msg)
 				continue
 			}
 		}
@@ -374,9 +405,17 @@ func (w *Worker) processInboundMessages(ctx context.Context, msgs []*types.Messa
 				"message_id", msg.ID,
 				"error", err,
 			)
-			w.storeError(ctx, nil, msg, err)
+			// Not in eda_messages. If at least the dead-letter record with the
+			// payload was written, the message may be acknowledged; if that failed
+			// too (database unreachable, context ended), it must be delivered again.
+			if recErr := w.recordError(ctx, nil, msg, err); recErr != nil {
+				w.log.Warn("failed to persist EDA error record", "error", recErr)
+			} else {
+				persisted = append(persisted, msg)
+			}
 			continue
 		}
+		persisted = append(persisted, msg)
 
 		switch {
 		case msg.Process == ProcessCRMsg:
@@ -615,11 +654,18 @@ func (w *Worker) processInboundMessages(ctx context.Context, msgs []*types.Messa
 			w.notifyUnhandledInbound(ctx, msg)
 		}
 	}
-	return nil
+	return persisted
 }
 
 // storeError persists a failed inbound message to eda_errors for operator review.
 func (w *Worker) storeError(ctx context.Context, eegID *uuid.UUID, msg *types.Message, cause error) {
+	if err := w.recordError(ctx, eegID, msg, cause); err != nil {
+		w.log.Warn("failed to persist EDA error record", "error", err)
+	}
+}
+
+// recordError writes the dead-letter record and reports whether that worked.
+func (w *Worker) recordError(ctx context.Context, eegID *uuid.UUID, msg *types.Message, cause error) error {
 	e := &domain.EDAError{
 		Direction:   types.DirectionInbound,
 		MessageType: msg.Process,
@@ -630,9 +676,7 @@ func (w *Worker) storeError(ctx context.Context, eegID *uuid.UUID, msg *types.Me
 	if eegID != nil {
 		e.EegID = eegID
 	}
-	if err := w.edaErrorRepo.Create(ctx, e); err != nil {
-		w.log.Warn("failed to persist EDA error record", "error", err)
-	}
+	return w.edaErrorRepo.Create(ctx, e)
 }
 
 // handleEDASendError processes an EDASendError response from the edanet gateway.

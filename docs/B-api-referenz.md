@@ -408,7 +408,7 @@ Alle Endpunkte erfordern einen Bearer-Token.
 | `POST` | `/api/v1/eegs/{eegId}/eda/anmeldung` | Zählpunkt beim Netzbetreiber anmelden (EC_REQ_ONL) | Bearer |
 | `POST` | `/api/v1/eegs/{eegId}/eda/widerruf` | Widerruf (CM_REV_SP) — erfordert gespeicherte `consent_id` am Zählpunkt | Bearer |
 | `POST` | `/api/v1/eegs/{eegId}/eda/teilnahmefaktor` | Teilnahmefaktor ändern (EC_PRTFACT_CHG) | Bearer |
-| `POST` | `/api/v1/eegs/{eegId}/eda/zaehlerstandsgang` | Historische Messdaten anfordern (EC_REQ_PT) | Bearer |
+| `POST` | `/api/v1/eegs/{eegId}/eda/zaehlerstandsgang` | Historische Messdaten anfordern (CR_REQ_PT) | Bearer |
 | `POST` | `/api/v1/eegs/{eegId}/eda/podlist` | Zählpunktliste abfragen (EC_PODLIST) | Bearer |
 | `GET` | `/api/v1/eegs/{eegId}/eda/messages` | EDA-Nachrichtenprotokoll abrufen | Bearer |
 | `GET` | `/api/v1/eegs/{eegId}/eda/messages/{msgId}/xml` | Rohe XML einer EDA-Nachricht herunterladen | Bearer |

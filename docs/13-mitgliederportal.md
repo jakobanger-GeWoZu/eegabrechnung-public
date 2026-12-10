@@ -1,6 +1,6 @@
 # Mitglieder-Self-Service-Portal
 
-Das Mitgliederportal bietet Mitgliedern der EEG eine passwortlose Self-Service-Oberfläche. Die Authentifizierung erfolgt ausschließlich über einen zeitlich begrenzten Magic Link per E-Mail. Mitglieder können ihre Energiedaten einsehen und Rechnungen als PDF herunterladen — ohne Benutzerkonto und ohne Passwort.
+Das Mitgliederportal bietet Mitgliedern der EEG eine Self-Service-Oberfläche. Angemeldet wird mit einem zeitlich begrenzten Magic Link per E-Mail; wer möchte, setzt nach der ersten Anmeldung im Portal zusätzlich ein Passwort und meldet sich danach mit E-Mail-Adresse und Passwort an. Ein Benutzerkonto in der Verwaltung braucht es dafür nicht. Mitglieder können ihre Energiedaten einsehen und Rechnungen als PDF herunterladen.
 
 <div class="tip">Das Mitgliederportal ist vollständig von der Admin-Oberfläche getrennt. Mitglieder sehen ausschließlich ihre eigenen Daten.</div>
 
@@ -18,11 +18,14 @@ Das Mitgliederportal bietet Mitgliedern der EEG eine passwortlose Self-Service-O
         ↓
    POST /api/v1/public/portal/request-link
         ↓
-2. System erstellt Session-Token und sendet E-Mail
-   mit Link zu /portal/{token}/activate
+2. System erstellt ein einmaliges Link-Token (30 Minuten gültig)
+   und sendet E-Mail mit Link zu /portal/{token}
         ↓
-3. Mitglied klickt Link
-   GET /api/v1/public/portal/{token}/activate
+3. Mitglied klickt Link; die Seite /portal/{token} zeigt eine
+   Schaltfläche zum Anmelden und löst das Token erst dann ein
+   POST /api/v1/public/portal/exchange
+   (ein POST, kein GET: Mail-Scanner und Link-Vorschauen, die den
+   Link nur abrufen, verbrauchen ihn so nicht)
         ↓
 4. Token wird geprüft → HTTP-Only-Session-Cookie wird gesetzt
         ↓
@@ -71,13 +74,16 @@ Die Einstellung **„Gesamtverbrauch und Reststrom anzeigen"** (`portal_show_ful
 
 ## API-Endpunkte
 
-Die Portal-Endpunkte verwenden **keine Bearer-Authentifizierung**. Die öffentlichen Endpunkte (Präfix `/public/`) erfordern überhaupt keine Authentifizierung; `/portal/me` setzt eine aktive Magic-Link-Session voraus.
+Die Portal-Endpunkte verwenden **keine Bearer-Authentifizierung**. Die öffentlichen Endpunkte (Präfix `/public/`) erfordern überhaupt keine Authentifizierung; alle übrigen Portal-Endpunkte unter `/api/v1/public/portal/` setzen eine aktive Portal-Session voraus (Kopfzeile `X-Portal-Session`, im Browser über das Session-Cookie der Weboberfläche).
 
 | Methode | Pfad | Auth | Beschreibung |
 |---------|------|------|--------------|
 | `POST` | `/api/v1/public/portal/request-link` | — | Magic Link per E-Mail anfordern |
-| `GET` | `/api/v1/public/portal/{token}/activate` | — | Session aus Magic Link aktivieren |
-| `GET` | `/api/v1/portal/me` | Magic-Link-Session | Dashboard-Daten abrufen (Energie + Rechnungen) |
+| `POST` | `/api/v1/public/portal/exchange` | — | Link-Token aus dem Magic Link gegen eine Session einlösen |
+| `POST` | `/api/v1/public/portal/login-password` | — | Anmeldung mit E-Mail-Adresse und Passwort (wenn eines gesetzt ist) |
+| `POST` | `/api/v1/public/portal/set-password` | Portal-Session | Passwort setzen oder ändern; es gilt für alle Mitgliedschaften mit derselben E-Mail-Adresse |
+| `POST` | `/api/v1/public/portal/logout` | Portal-Session | Abmelden |
+| `GET` | `/api/v1/public/portal/me` | Portal-Session | Dashboard-Daten abrufen |
 
 ### Beispiel: Magic Link anfordern
 

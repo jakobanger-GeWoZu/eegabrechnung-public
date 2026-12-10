@@ -6,7 +6,7 @@
 // @contact.name   eegabrechnung Support
 // @contact.email  support@eeg.at
 
-// @license.name  MIT
+// @license.name  AGPL-3.0-only with Commons Clause
 
 // @host      localhost:8101
 // @BasePath  /api/v1
