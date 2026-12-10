@@ -38,6 +38,7 @@ class TestEDAProcessCreation:
         eeg = api.create_eeg({
             "name": f"Test-NoEDA-{unique_id}",
             "netzbetreiber": "Testnetz GmbH",
+            "eda_share_type": "RC_R",  # EEG muss beim Anlegen lokal/regional festlegen
             "gemeinschaft_id": f"AT001NOEDA{unique_id}",
             "energy_price": 0.1,
             "producer_price": 0.05,

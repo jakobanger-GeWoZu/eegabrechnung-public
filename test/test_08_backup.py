@@ -100,6 +100,7 @@ def backup_eeg(backup_api: APIClient) -> dict:
     eeg = backup_api.create_eeg({
         "name": f"[AUTOTEST] Backup-Test {suffix}",
         "netzbetreiber": "Testnetz",
+        "eda_share_type": "RC_R",  # EEG muss beim Anlegen lokal/regional festlegen
         "gemeinschaft_id": make_unique_zaehlpunkt(suffix),
         "energy_price": 0.15,
         "producer_price": 0.09,
