@@ -139,16 +139,19 @@ func (h *EDAPortalUebernahmeHandler) lesen(ctx context.Context, z uebernahmeZuga
 	if err != nil {
 		return nil, nil, err
 	}
-	// Lokal/regional und Verteilungsmodell: fehlt etwas, aus der ECMPList des
-	// Netzbetreibers im Prozessmonitor lesen (nur zum Vorausfüllen).
-	eeg := edaportal.TypAusRC(g.RC) == "EEG"
-	if (eeg && st.Art == "" && g.Art == "") || st.DisModel == "" {
-		t, d := c.ArtAusNachrichten(ctx, g.PortalID, g.ECID, h.heute())
-		if st.Art == "" && g.Art == "" && (t == "RC_L" || t == "RC_R") {
-			st.Art = t
-		}
-		if st.DisModel == "" {
-			st.DisModel = d
+	// Ergänzend aus der ECMPList des Netzbetreibers im Prozessmonitor: lokal/regional,
+	// Verteilungsmodell und je Zählpunkt ConsentId und Anlagenart.
+	nb := c.ListeAusNachrichten(ctx, g.PortalID, g.ECID, h.heute())
+	if st.Art == "" && g.Art == "" && (nb.ECType == "RC_L" || nb.ECType == "RC_R") {
+		st.Art = nb.ECType
+	}
+	if st.DisModel == "" {
+		st.DisModel = nb.DisModel
+	}
+	for i := range st.Zaehlpunkte {
+		if z, ok := nb.Zaehlpunkte[st.Zaehlpunkte[i].Zaehlpunkt]; ok {
+			st.Zaehlpunkte[i].ConsentID = z.ConsentID
+			st.Zaehlpunkte[i].Anlage = z.Anlage
 		}
 	}
 	v := edaportal.BaueVorschau(*g, st, h.heute())
@@ -424,6 +427,14 @@ func (h *EDAPortalUebernahmeHandler) Anlegen(w http.ResponseWriter, r *http.Requ
 				Verteilungsmodell:   "DYNAMIC",
 				ZugeteilteMenugePct: o.z.Faktor,
 				Status:              "ACTIVATED",
+				Strasse:             o.z.Strasse,
+				Plz:                 o.z.Plz,
+				Ort:                 o.z.Ort,
+				ConsentID:           o.z.ConsentID,
+			}
+			if o.z.Anlage != "" && o.z.Richtung == "GENERATION" {
+				anlage := o.z.Anlage
+				mp.GenerationType = &anlage
 			}
 			if d, ok := datum(o.z.RegistriertSeit); ok {
 				mp.RegistriertSeit = &d
@@ -431,6 +442,12 @@ func (h *EDAPortalUebernahmeHandler) Anlegen(w http.ResponseWriter, r *http.Requ
 			if err := h.meterPointRepo.Create(ctx, mp); err != nil {
 				aufraeumen("Zählpunkt", err)
 				return
+			}
+			if mp.ConsentID != "" {
+				if err := h.meterPointRepo.UpdateConsentID(ctx, mp.ID, mp.ConsentID); err != nil {
+					aufraeumen("Zustimmung", err)
+					return
+				}
 			}
 			if d, ok := datum(o.z.AbgemeldetAm); ok {
 				if err := h.meterPointRepo.UpdateAbgemeldetAm(ctx, mp.ID, eeg.ID, mp.Zaehlpunkt, d, "Übernahme aus dem EDA-Portal", "eda"); err != nil {

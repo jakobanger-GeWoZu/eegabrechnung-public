@@ -158,6 +158,11 @@ type PortalZaehlpunkt struct {
 	Person Teilnehmer
 	// Teilnahmefaktor-Verlauf (Prozent).
 	Faktoren []FaktorEintrag
+	// Standort des Zählpunkts, falls das Portal ihn liefert.
+	Strasse, Plz, Ort string
+	// Vom Netzbetreiber (ECMPList im Prozessmonitor): ConsentId und Anlagenart.
+	ConsentID string
+	Anlage    string
 }
 
 // FaktorEintrag ist ein Abschnitt im Verlauf des Teilnahmefaktors.
@@ -225,6 +230,7 @@ func (c *Client) Stammdaten(ctx context.Context, portalID string) (*Gemeinschaft
 		}
 		p.Teilnehmer = teilnehmerName(e["participant"])
 		p.Person = teilnehmerDaten(e["participant"])
+		p.Strasse, p.Plz, p.Ort = zaehlpunktAdresse(e)
 		if h, ok := e["history"].([]any); ok {
 			for _, x := range h {
 				m, ok := x.(map[string]any)
@@ -571,19 +577,33 @@ func teilnehmerDaten(v any) Teilnehmer {
 				break
 			}
 		}
-		strasse := textFeld(adr, "street", "streetName", "strasse", "addressLine1")
-		if nr := textFeld(adr, "houseNumber", "streetNumber", "housenumber", "hausnummer"); nr != "" && strasse != "" {
-			strasse += " " + nr
-		}
-		p.Strasse = strasse
-		p.Plz = textFeld(adr, "zip", "zipCode", "postalCode", "postcode", "plz")
-		p.Ort = textFeld(adr, "city", "town", "place", "ort")
+		p.Strasse, p.Plz, p.Ort = adresseAus(adr)
 		if !strings.Contains(p.Email, "@") {
 			p.Email = ""
 		}
 		return p
 	}
 	return Teilnehmer{}
+}
+
+// adresseAus liest Straße (mit Hausnummer), PLZ und Ort aus einem Adress-Objekt.
+func adresseAus(adr map[string]any) (strasse, plz, ort string) {
+	strasse = textFeld(adr, "street", "streetName", "strasse", "addressLine1")
+	if nr := textFeld(adr, "houseNumber", "streetNumber", "housenumber", "hausnummer"); nr != "" && strasse != "" {
+		strasse += " " + nr
+	}
+	return strasse, textFeld(adr, "zip", "zipCode", "postalCode", "postcode", "plz"), textFeld(adr, "city", "town", "place", "ort")
+}
+
+// zaehlpunktAdresse liest den Standort eines Zählpunkts (nur aus einem eigenen
+// Adress-Objekt des Zählpunkts, nie aus dem Teilnehmer).
+func zaehlpunktAdresse(e map[string]any) (strasse, plz, ort string) {
+	for _, k := range []string{"address", "meterPointAddress", "location", "installationAddress", "adresse", "standort"} {
+		if m, ok := e[k].(map[string]any); ok {
+			return adresseAus(m)
+		}
+	}
+	return "", "", ""
 }
 
 // gemeinschaftsName sucht einen lesbaren Namen der Gemeinschaft (nicht die RC-Nummer).

@@ -349,6 +349,10 @@ export default function EdaPortalUebernahmePage() {
                                   {richtungText(z.richtung)}, {z.faktor} %
                                   {z.registriert_seit && <>, seit {datumText(z.registriert_seit)}</>}
                                   {z.abgemeldet_am && <> bis {datumText(z.abgemeldet_am)}</>}
+                                  {z.anlage && <>, {z.anlage}</>}
+                                  {(z.strasse || z.ort) && (
+                                    <div className="text-slate-500">Standort: {[z.strasse, [z.plz, z.ort].filter(Boolean).join(" ")].filter(Boolean).join(", ")}</div>
+                                  )}
                                   {z.hinweise.map((h) => (
                                     <div key={h} className="text-amber-800">{h}</div>
                                   ))}
