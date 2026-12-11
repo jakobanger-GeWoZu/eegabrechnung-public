@@ -154,7 +154,7 @@ func main() {
 			Log:               log,
 		}
 		edaPortalHandler = handler.NewEDAPortalHandler(edaPortalRepo, eegRepo, meterPointRepo, edaPortalDienst)
-		edaPortalUebernahme = handler.NewEDAPortalUebernahmeHandler(edaPortalRepo, eegRepo, memberRepo, meterPointRepo, edaPortalDienst)
+		edaPortalUebernahme = handler.NewEDAPortalUebernahmeHandler(edaPortalRepo, eegRepo, memberRepo, meterPointRepo, participationRepo, edaPortalDienst)
 		go edaPortalDienst.LaufeAutomatisch(ctx)
 		log.Info("eda portal fetch enabled")
 	}

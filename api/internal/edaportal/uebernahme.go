@@ -159,6 +159,15 @@ func BaueVorschau(g Gemeinschaft, st *GemeinschaftStamm, heute time.Time) Vorsch
 	for i := range v.Mitglieder {
 		schliesseMitgliedAb(&v.Mitglieder[i], tag)
 	}
+	doppelt := DoppeltAktiv(v.Mitglieder)
+	for i := range v.Mitglieder {
+		for j := range v.Mitglieder[i].Zaehlpunkte {
+			z := &v.Mitglieder[i].Zaehlpunkte[j]
+			if z.AbgemeldetAm == "" && len(doppelt[z.Zaehlpunkt]) > 1 {
+				z.Hinweise = append(z.Hinweise, "Zählpunkt doppelt, bitte ein Mitglied abwählen.")
+			}
+		}
+	}
 	sort.SliceStable(v.Mitglieder, func(a, b int) bool {
 		ma, mb := v.Mitglieder[a], v.Mitglieder[b]
 		if ma.Aktiv != mb.Aktiv {
@@ -177,6 +186,18 @@ func BaueVorschau(g Gemeinschaft, st *GemeinschaftStamm, heute time.Time) Vorsch
 		return v.NetzbetreiberIDs[a] < v.NetzbetreiberIDs[b]
 	})
 
+	if len(doppelt) > 0 {
+		zps := make([]string, 0, len(doppelt))
+		for zp := range doppelt {
+			zps = append(zps, zp)
+		}
+		sort.Strings(zps)
+		text := fmt.Sprintf("%d Zählpunkte stehen im Portal bei mehreren Teilnehmern als aktiv (z. B. %s). In der Plattform darf ein Zählpunkt nur einmal aktiv sein: bitte je Zählpunkt ein Mitglied abwählen.", len(zps), zps[0])
+		if len(zps) == 1 {
+			text = "Der Zählpunkt " + zps[0] + " steht im Portal bei mehreren Teilnehmern als aktiv. In der Plattform darf ein Zählpunkt nur einmal aktiv sein: bitte ein Mitglied abwählen."
+		}
+		v.Hinweise = append(v.Hinweise, text)
+	}
 	if v.Typ == "" {
 		v.Hinweise = append(v.Hinweise, "Die Art der Gemeinschaft lässt sich aus der Marktpartner-ID nicht ableiten. Bitte prüfen.")
 	}
@@ -273,7 +294,7 @@ func bauZaehlpunkt(p PortalZaehlpunkt, tag string) UebernahmeZaehlpunkt {
 		z.Hinweise = append(z.Hinweise, "Teilnahme beginnt erst am "+datumDE(verlauf[0].Von)+".")
 	}
 	if len(verlauf) > 1 {
-		z.Hinweise = append(z.Hinweise, fmt.Sprintf("Teilnahmefaktor hat sich %d-mal geändert; übernommen wird der aktuelle Wert, der Verlauf steht im Portal.", len(verlauf)-1))
+		z.Hinweise = append(z.Hinweise, fmt.Sprintf("Teilnahmefaktor hat sich %d-mal geändert; der Verlauf wird als Mehrfachteilnahme übernommen, sobald ein Wert unter 100 %% liegt.", len(verlauf)-1))
 	}
 	if z.Faktor < 0 || z.Faktor > 100 {
 		z.Hinweise = append(z.Hinweise, "Teilnahmefaktor außerhalb 0–100 %, auf 100 % gesetzt.")
@@ -374,4 +395,72 @@ func kurzText(s string, n int) string {
 		return string(r[:n])
 	}
 	return s
+}
+
+// MehrfachteilnahmeVerlauf liefert den Teilnahmefaktor-Verlauf eines Zählpunkts für die
+// Mehrfachteilnahme (eeg_meter_participations), wie der Stammdatenimport aus eegfaktura:
+// nur wenn mindestens ein Abschnitt unter 100 % liegt, sonst nil. Abschnitte ohne gültigen
+// Faktor (nicht über 0 bis 100) fallen weg; überlappende Abschnitte enden am Vortag des
+// nächsten Beginns, damit der Verlauf lückenlos und eindeutig ist.
+func MehrfachteilnahmeVerlauf(z UebernahmeZaehlpunkt) []FaktorEintrag {
+	var out []FaktorEintrag
+	unter100 := false
+	for _, f := range z.FaktorVerlauf {
+		if len(f.Von) != 10 || f.Faktor <= 0 || f.Faktor > 100 {
+			continue
+		}
+		if f.Bis != "" && f.Bis < f.Von {
+			continue
+		}
+		if f.Faktor < 100 {
+			unter100 = true
+		}
+		out = append(out, f)
+	}
+	if !unter100 {
+		return nil
+	}
+	sort.SliceStable(out, func(a, b int) bool { return out[a].Von < out[b].Von })
+	for i := 0; i+1 < len(out); i++ {
+		naechster, err := time.Parse("2006-01-02", out[i+1].Von)
+		if err != nil {
+			continue
+		}
+		vortag := naechster.AddDate(0, 0, -1).Format("2006-01-02")
+		if out[i].Bis == "" || out[i].Bis > vortag {
+			out[i].Bis = vortag
+		}
+	}
+	// Ein Abschnitt, der durch das Kürzen vor seinem Beginn endet, fällt weg.
+	gekuerzt := out[:0]
+	for _, f := range out {
+		if f.Bis == "" || f.Bis >= f.Von {
+			gekuerzt = append(gekuerzt, f)
+		}
+	}
+	return gekuerzt
+}
+
+// DoppeltAktiv findet Zählpunkte, die in den gewählten Mitgliedern mehr als einmal ohne
+// Abmeldedatum vorkommen. In der Plattform darf ein Zählpunkt je EEG nur einmal aktiv sein;
+// liefert das Portal ihn doppelt (z. B. bei zwei Teilnehmern), muss eines der Mitglieder
+// abgewählt werden. Ergebnis: Zählpunkt → Namen der Mitglieder (sortiert).
+func DoppeltAktiv(mitglieder []UebernahmeMitglied) map[string][]string {
+	wer := map[string][]string{}
+	for _, m := range mitglieder {
+		name := strings.TrimSpace(m.Name1 + " " + m.Name2)
+		for _, z := range m.Zaehlpunkte {
+			if z.AbgemeldetAm == "" {
+				wer[z.Zaehlpunkt] = append(wer[z.Zaehlpunkt], name)
+			}
+		}
+	}
+	out := map[string][]string{}
+	for zp, namen := range wer {
+		if len(namen) > 1 {
+			sort.Strings(namen)
+			out[zp] = namen
+		}
+	}
+	return out
 }

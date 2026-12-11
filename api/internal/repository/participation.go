@@ -215,6 +215,51 @@ func (r *ParticipationRepository) InsertImportedFactor(ctx context.Context, eegI
 	return err
 }
 
+// FaktorAbschnitt ist ein Abschnitt eines übernommenen Teilnahmefaktor-Verlaufs
+// (Bis nil = offen).
+type FaktorAbschnitt struct {
+	Von    time.Time
+	Bis    *time.Time
+	Faktor float64
+}
+
+// InsertImportedHistory legt den Teilnahmefaktor-Verlauf eines Zählpunkts an, den eine
+// Übernahme mitbringt (z. B. aus dem EDA-Portal). Wie InsertImportedFactor nur, wenn der
+// Zählpunkt in dieser EEG noch keinen Eintrag hat (überschreibt nie); alle Abschnitte in
+// einer Transaktion.
+func (r *ParticipationRepository) InsertImportedHistory(ctx context.Context, eegID, meterPointID uuid.UUID, shareType string, abschnitte []FaktorAbschnitt, notes string) error {
+	if len(abschnitte) == 0 {
+		return nil
+	}
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	var vorhanden bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM eeg_meter_participations WHERE eeg_id = $1 AND meter_point_id = $2)`,
+		eegID, meterPointID).Scan(&vorhanden); err != nil {
+		return fmt.Errorf("lookup: %w", err)
+	}
+	if vorhanden {
+		return nil
+	}
+	for _, a := range abschnitte {
+		var bis *string
+		if a.Bis != nil {
+			b := a.Bis.Format("2006-01-02")
+			bis = &b
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO eeg_meter_participations (eeg_id, meter_point_id, participation_factor, share_type, valid_from, valid_until, notes)
+			VALUES ($1, $2, $3, $4, $5::date, $6::date, $7)`,
+			eegID, meterPointID, a.Faktor, shareType, a.Von.Format("2006-01-02"), bis, notes); err != nil {
+			return fmt.Errorf("insert: %w", err)
+		}
+	}
+	return tx.Commit(ctx)
+}
+
 // UpsertReconciledFactor is a thin wrapper around UpsertFactor for the EC_PODLIST
 // ("Zählpunktliste") reconciliation feature, fixing the provenance note in one place.
 func (r *ParticipationRepository) UpsertReconciledFactor(ctx context.Context, eegID, meterPointID uuid.UUID, factor float64, shareType string, validFrom time.Time) error {
