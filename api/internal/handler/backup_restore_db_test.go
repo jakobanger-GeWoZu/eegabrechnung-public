@@ -121,4 +121,59 @@ func TestRestoreManipulatedBackup(t *testing.T) {
 			t.Fatalf("paths kept: %q %q", p, sp)
 		}
 	})
+	// Sicherungen von vor dem Zeitzonen-Fix (ohne xlsx_zeit_wien) tragen Excel-Werte mit der
+	// Wiener Wanduhrzeit als UTC; der Restore verschiebt sie wie die Migration. Liegt am
+	// Zielzeitpunkt ein Wert einer anderen Quelle, bleibt dieser.
+	t.Run("readings: xlsx-Zeitpunkte alter Sicherungen", func(t *testing.T) {
+		mid, mp := uuid.New(), uuid.New()
+		mustExec(`INSERT INTO members (id, eeg_id, mitglieds_nr, name1, email) VALUES ($1,$2,'R1','Zeit','')`, mid, target)
+		mustExec(`INSERT INTO meter_points (id, member_id, eeg_id, zaehlpunkt, energierichtung) VALUES ($1,$2,$3,'AT0010000000000000000000000099999','CONSUMPTION')`, mp, mid, target)
+		utc := func(s string) time.Time {
+			ts, err := time.Parse(time.RFC3339, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ts
+		}
+		readings := []domain.EnergyReading{
+			{MeterPointID: mp, Ts: utc("2026-01-15T12:00:00Z"), WhTotal: 1, Source: "xlsx"}, // kollidiert mit EDA
+			{MeterPointID: mp, Ts: utc("2026-01-15T11:00:00Z"), WhTotal: 2, Source: "eda"},
+			{MeterPointID: mp, Ts: utc("2026-07-01T00:00:00Z"), WhTotal: 3, Source: ""}, // leer = xlsx
+		}
+		got := func() map[string]float64 {
+			rows, err := pool.Query(ctx, `SELECT ts, wh_total FROM energy_readings WHERE meter_point_id=$1`, mp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			m := map[string]float64{}
+			for rows.Next() {
+				var ts time.Time
+				var v float64
+				if err := rows.Scan(&ts, &v); err != nil {
+					t.Fatal(err)
+				}
+				m[ts.UTC().Format(time.RFC3339)] = v
+			}
+			return m
+		}
+
+		b := base("readings")
+		b.Readings = readings
+		if rec := restore("admin", b); rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body)
+		}
+		want := map[string]float64{"2026-01-15T11:00:00Z": 2, "2026-06-30T22:00:00Z": 3}
+		if m := got(); len(m) != len(want) || m["2026-01-15T11:00:00Z"] != 2 || m["2026-06-30T22:00:00Z"] != 3 {
+			t.Fatalf("alte Sicherung: %v, want %v", m, want)
+		}
+
+		b.XlsxZeitWien = true
+		if rec := restore("admin", b); rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body)
+		}
+		if m := got(); len(m) != 3 || m["2026-01-15T12:00:00Z"] != 1 || m["2026-07-01T00:00:00Z"] != 3 {
+			t.Fatalf("neue Sicherung: %v", m)
+		}
+	})
 }

@@ -243,17 +243,19 @@ func (r *ReadingRepository) StreamAllByEEG(ctx context.Context, eegID uuid.UUID,
 }
 
 // GetCoverageByYear returns per-day reading counts for a given EEG and year.
+// Tage und Jahr sind Wiener Kalendertage (Messwerte tragen den echten Zeitpunkt;
+// ein UTC-Tag würde die erste Stunde eines Wiener Tags dem Vortag zuschlagen).
 func (r *ReadingRepository) GetCoverageByYear(ctx context.Context, eegID uuid.UUID, year int) ([]CoverageDay, error) {
-	start := time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC)
-	end := time.Date(year+1, 1, 1, 0, 0, 0, 0, time.UTC)
-	q := `SELECT date_trunc('day', er.ts) AS day, COUNT(*) AS cnt
+	q := `SELECT (er.ts AT TIME ZONE 'Europe/Vienna')::date AS day, COUNT(*) AS cnt
 	      FROM energy_readings er
 	      JOIN meter_points mp ON mp.id = er.meter_point_id
 	      JOIN members m ON m.id = mp.member_id
-	      WHERE m.eeg_id = $1 AND er.ts >= $2 AND er.ts < $3
+	      WHERE m.eeg_id = $1
+	        AND er.ts >= make_date($2::int, 1, 1)::timestamp AT TIME ZONE 'Europe/Vienna'
+	        AND er.ts < make_date($2::int + 1, 1, 1)::timestamp AT TIME ZONE 'Europe/Vienna'
 	      GROUP BY day
 	      ORDER BY day`
-	rows, err := r.db.Query(ctx, q, eegID, start, end)
+	rows, err := r.db.Query(ctx, q, eegID, year)
 	if err != nil {
 		return nil, fmt.Errorf("query: %w", err)
 	}

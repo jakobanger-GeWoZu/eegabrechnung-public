@@ -22,11 +22,9 @@ async def get_eeg_info(eeg_id: str) -> dict | None:
     return dict(row) if row else None
 
 
-# Wiener Wanduhrzeit eines Messwerts - herkunftsabhaengig, siehe get_hourly_readings.
-LOCAL_TS = """CASE WHEN r.source = 'xlsx'
-                   THEN r.ts AT TIME ZONE 'UTC'
-                   ELSE r.ts AT TIME ZONE 'Europe/Vienna'
-              END"""
+# Wiener Wanduhrzeit eines Messwerts. Alle Quellen speichern seit Migration
+# 20261203150000_xlsx_zeitstempel_wien den echten Zeitpunkt (auch 'xlsx').
+LOCAL_TS = "r.ts AT TIME ZONE 'Europe/Vienna'"
 
 
 async def get_hourly_readings(eeg_id: str, days_back: int = 365) -> list[dict]:
@@ -41,20 +39,10 @@ async def get_hourly_readings(eeg_id: str, days_back: int = 365) -> list[dict]:
     gejoint wird. Ein Versatz verschiebt Erzeugung gegen Globalstrahlung und
     zerstoert genau den Zusammenhang, den das Modell lernen soll.
 
-    Zeilen mit source='xlsx' kommen aus dem Netzbetreiber-Export. Dessen
-    Importer parst die Ortszeit ohne Location und legt sie damit als UTC ab
-    (api/internal/importer/energiedaten.go). 'AT TIME ZONE UTC' holt die
-    Wanduhrzeit exakt zurueck - DST-sicher, anders als ein fester Abzug von
-    zwei Stunden.
-
-    Zeilen mit source='eda' sind korrekt: crmsg_parser.go parst RFC3339 samt
-    Offset. Fuer sie ist 'AT TIME ZONE Europe/Vienna' der richtige Weg.
-
-    ACHTUNG: Diese Fallunterscheidung ist eine Kompensation des Importer-Bugs
-    und muss entfernt werden, sobald der Importer korrigiert UND der Bestand
-    zurueckgerechnet ist - sonst verschiebt sie die Daten erneut. Bei einer
-    Stichtagsloesung ohne Backfill braucht es zusaetzlich eine Datumsgrenze.
-    Siehe ANALYSE-Importer-Zeitzonenfix-Folgen.md.
+    Frueher legte der Excel-Import die Wiener Ortszeit als UTC ab, und hier
+    wurde das je Quelle ausgeglichen. Seit dem Importer-Fix und der Migration
+    20261203150000_xlsx_zeitstempel_wien tragen alle Zeilen den echten
+    Zeitpunkt; 'AT TIME ZONE Europe/Vienna' gilt fuer alle Quellen.
     """
     p = await get_pool()
     rows = await p.fetch(
