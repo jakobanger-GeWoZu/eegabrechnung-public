@@ -139,6 +139,12 @@ func TestRestoreManipulatedBackup(t *testing.T) {
 			{MeterPointID: mp, Ts: utc("2026-01-15T12:00:00Z"), WhTotal: 1, Source: "xlsx"}, // kollidiert mit EDA
 			{MeterPointID: mp, Ts: utc("2026-01-15T11:00:00Z"), WhTotal: 2, Source: "eda"},
 			{MeterPointID: mp, Ts: utc("2026-07-01T00:00:00Z"), WhTotal: 3, Source: ""}, // leer = xlsx
+			// 25.10.2026 02:15 gibt es zweimal; der alte Import behielt den Sommerzeit-Wert.
+			{MeterPointID: mp, Ts: utc("2026-10-25T02:15:00Z"), WhTotal: 4, Source: "xlsx"},
+			// 29.03.2026 02:15 gibt es in Wien nicht und fiele auf 03:15; der Wert mit der
+			// echten Uhrzeit 03:15 bleibt, obwohl er in der Datei später steht.
+			{MeterPointID: mp, Ts: utc("2026-03-29T02:15:00Z"), WhTotal: 5, Source: "xlsx"},
+			{MeterPointID: mp, Ts: utc("2026-03-29T03:15:00Z"), WhTotal: 6, Source: "xlsx"},
 		}
 		got := func() map[string]float64 {
 			rows, err := pool.Query(ctx, `SELECT ts, wh_total FROM energy_readings WHERE meter_point_id=$1`, mp)
@@ -163,8 +169,10 @@ func TestRestoreManipulatedBackup(t *testing.T) {
 		if rec := restore("admin", b); rec.Code != http.StatusOK {
 			t.Fatalf("status %d: %s", rec.Code, rec.Body)
 		}
-		want := map[string]float64{"2026-01-15T11:00:00Z": 2, "2026-06-30T22:00:00Z": 3}
-		if m := got(); len(m) != len(want) || m["2026-01-15T11:00:00Z"] != 2 || m["2026-06-30T22:00:00Z"] != 3 {
+		want := map[string]float64{"2026-01-15T11:00:00Z": 2, "2026-06-30T22:00:00Z": 3, "2026-10-25T00:15:00Z": 4,
+			"2026-03-29T01:15:00Z": 6}
+		if m := got(); len(m) != len(want) || m["2026-01-15T11:00:00Z"] != 2 || m["2026-06-30T22:00:00Z"] != 3 ||
+			m["2026-10-25T00:15:00Z"] != 4 || m["2026-03-29T01:15:00Z"] != 6 {
 			t.Fatalf("alte Sicherung: %v, want %v", m, want)
 		}
 
@@ -172,7 +180,7 @@ func TestRestoreManipulatedBackup(t *testing.T) {
 		if rec := restore("admin", b); rec.Code != http.StatusOK {
 			t.Fatalf("status %d: %s", rec.Code, rec.Body)
 		}
-		if m := got(); len(m) != 3 || m["2026-01-15T12:00:00Z"] != 1 || m["2026-07-01T00:00:00Z"] != 3 {
+		if m := got(); len(m) != 6 || m["2026-01-15T12:00:00Z"] != 1 || m["2026-07-01T00:00:00Z"] != 3 {
 			t.Fatalf("neue Sicherung: %v", m)
 		}
 	})
