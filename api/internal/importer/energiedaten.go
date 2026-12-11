@@ -59,6 +59,11 @@ func classifyColumn(header string) colType {
 
 // ParseEnergieDaten parses an energy data XLSX file.
 // Works for both Format A (TEST_EEG_Report) and Format B (RC105970).
+// Format A ist der ältere Aufbau des Portal-Exports ("MeteringpointID", "Period start").
+// Die Testdatei dazu ist die Beispieldatei aus eegfaktura (Testgemeinschaft TE100100,
+// erfundene Zählpunkte, nachträglich bis Mai verlängert) und in fester Zeit ohne
+// Sommerzeit erzeugt; ihre Uhrzeiten am 26.03.2023 02:00–02:45 meldet
+// ParseEnergieDatenMitHinweisen.
 //
 // A BEG (Bürgerenergiegemeinschaft) can span multiple Netzbetreiber, and the EDA portal
 // export then contains one combined "Energiedaten" sheet plus a per-Netzbetreiber
@@ -68,9 +73,46 @@ func classifyColumn(header string) colType {
 // and merged, deduplicating by (Zählpunkt, timestamp) — a plain single-NB export still has
 // just the one "Energiedaten" sheet and behaves exactly as before.
 func ParseEnergieDaten(path string) ([]domain.EnergyRow, error) {
+	rows, _, err := ParseEnergieDatenMitHinweisen(path)
+	return rows, err
+}
+
+// EnergieDatenHinweise sammelt, was beim Lesen nicht übernommen wurde.
+type EnergieDatenHinweise struct {
+	// NichtVorhandeneUhrzeiten: Zeilen mit einer Uhrzeit, die es in Wiener Ortszeit nicht
+	// gibt (02:00–02:45 am Tag der Umstellung auf Sommerzeit), aufsteigend, je Uhrzeit
+	// einmal. Echte EDA-Portal-Exporte enthalten sie nicht; kommen sie vor, steht die
+	// Datei vermutlich nicht in Wiener Ortszeit.
+	NichtVorhandeneUhrzeiten []time.Time
+}
+
+// Text liefert den Hinweis für die Oberfläche, leer wenn es nichts zu melden gibt.
+func (h EnergieDatenHinweise) Text() string {
+	n := len(h.NichtVorhandeneUhrzeiten)
+	if n == 0 {
+		return ""
+	}
+	tage := []string{}
+	seen := map[string]bool{}
+	for _, t := range h.NichtVorhandeneUhrzeiten {
+		d := t.Format("02.01.2006")
+		if !seen[d] {
+			seen[d] = true
+			tage = append(tage, d)
+		}
+	}
+	return fmt.Sprintf("%d Viertelstunde(n) am %s mit einer Uhrzeit zwischen 02:00 und 02:59 wurden nicht importiert: "+
+		"Diese Uhrzeit gibt es in Wien nicht (Umstellung auf Sommerzeit). Exporte des EDA-Portals enthalten sie nicht. "+
+		"Die Datei steht daher vermutlich nicht in Wiener Ortszeit – bitte prüfen, bevor mit diesen Werten abgerechnet wird.",
+		n, strings.Join(tage, ", "))
+}
+
+// ParseEnergieDatenMitHinweisen ist ParseEnergieDaten plus die Liste dessen, was nicht
+// übernommen wurde (siehe EnergieDatenHinweise).
+func ParseEnergieDatenMitHinweisen(path string) ([]domain.EnergyRow, EnergieDatenHinweise, error) {
 	f, err := excelize.OpenFile(path, xlsxOptions)
 	if err != nil {
-		return nil, fmt.Errorf("open file: %w", err)
+		return nil, EnergieDatenHinweise{}, fmt.Errorf("open file: %w", err)
 	}
 	defer f.Close()
 
@@ -81,7 +123,7 @@ func ParseEnergieDaten(path string) ([]domain.EnergyRow, error) {
 		}
 	}
 	if len(sheetNames) == 0 {
-		return nil, fmt.Errorf("no Energiedaten sheet found")
+		return nil, EnergieDatenHinweise{}, fmt.Errorf("no Energiedaten sheet found")
 	}
 	// Parse the combined sheet first (if present) so it wins ties when merging.
 	sort.Slice(sheetNames, func(i, j int) bool {
@@ -99,6 +141,8 @@ func ParseEnergieDaten(path string) ([]domain.EnergyRow, error) {
 		ts    int64
 	}
 	seen := map[rowKey]bool{}
+	var hinweise EnergieDatenHinweise
+	lueckeSeen := map[time.Time]bool{}
 	var result []domain.EnergyRow
 	var lastErr error
 	for _, sheetName := range sheetNames {
@@ -107,10 +151,16 @@ func ParseEnergieDaten(path string) ([]domain.EnergyRow, error) {
 			lastErr = fmt.Errorf("get rows for sheet %q: %w", sheetName, err)
 			continue
 		}
-		sheetRows, err := parseEnergieDatenSheet(rows)
+		sheetRows, luecke, err := parseEnergieDatenSheet(rows)
 		if err != nil {
 			lastErr = fmt.Errorf("sheet %q: %w", sheetName, err)
 			continue
+		}
+		for _, w := range luecke {
+			if !lueckeSeen[w] {
+				lueckeSeen[w] = true
+				hinweise.NichtVorhandeneUhrzeiten = append(hinweise.NichtVorhandeneUhrzeiten, w)
+			}
 		}
 		for _, r := range sheetRows {
 			key := rowKey{r.MeterID, r.Ts.Unix()}
@@ -122,15 +172,20 @@ func ParseEnergieDaten(path string) ([]domain.EnergyRow, error) {
 		}
 	}
 	if result == nil && lastErr != nil {
-		return nil, lastErr
+		return nil, EnergieDatenHinweise{}, lastErr
 	}
-
-	return result, nil
+	sort.Slice(hinweise.NichtVorhandeneUhrzeiten, func(i, j int) bool {
+		return hinweise.NichtVorhandeneUhrzeiten[i].Before(hinweise.NichtVorhandeneUhrzeiten[j])
+	})
+	return result, hinweise, nil
 }
 
 // parseEnergieDatenSheet parses the rows of a single Energiedaten worksheet (either the
 // combined sheet or a per-Netzbetreiber one — they share the same layout).
-func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
+//
+// luecke enthält die Wanduhrzeiten der Zeilen, die es in Wiener Ortszeit nicht gibt und
+// die deshalb nicht übernommen wurden.
+func parseEnergieDatenSheet(rows [][]string) (result []domain.EnergyRow, luecke []time.Time, err error) {
 	// Step 1: find meter row and metercode row
 	meterRowIdx := -1
 	metercodeRowIdx := -1
@@ -153,10 +208,10 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 	}
 
 	if meterRowIdx < 0 {
-		return nil, fmt.Errorf("meter row not found")
+		return nil, nil, fmt.Errorf("meter row not found")
 	}
 	if metercodeRowIdx < 0 {
-		return nil, fmt.Errorf("metercode row not found")
+		return nil, nil, fmt.Errorf("metercode row not found")
 	}
 
 	meterRow := padRow(rows[meterRowIdx])
@@ -223,7 +278,7 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 		}
 	}
 	if dataStartIdx < 0 {
-		return nil, fmt.Errorf("no data rows found")
+		return nil, nil, fmt.Errorf("no data rows found")
 	}
 
 	// Step 6: collect which cols we actually care about per meter
@@ -308,7 +363,7 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 	}
 
 	// Step 7: parse data rows
-	var result []domain.EnergyRow
+	// result und luecke sind die benannten Rückgabewerte
 	var prevTs time.Time // letzter Zeitpunkt dieses Blatts, für die doppelte Stunde im Oktober
 	for i := dataStartIdx; i < len(rows); i++ {
 		row := rows[i]
@@ -319,7 +374,13 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 		if err != nil {
 			continue // skip summary/header rows mixed in
 		}
-		ts := viennaInstant(wall, prevTs)
+		ts, ok := viennaInstant(wall, prevTs)
+		if !ok {
+			// Uhrzeit gibt es in Wiener Ortszeit nicht (Sommerzeit-Lücke): nicht importieren,
+			// sondern melden (ParseEnergieDatenMitHinweisen).
+			luecke = append(luecke, wall)
+			continue
+		}
 		prevTs = ts
 
 		paddedRow := padRow(row)
@@ -370,7 +431,7 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 		_ = directionByMeter // used for future direction-aware logic
 	}
 
-	return result, nil
+	return result, luecke, nil
 }
 
 // parseDateTime liest die Uhrzeit einer Datenzeile, wie sie im Blatt steht
@@ -411,9 +472,12 @@ var importLoc = func() *time.Location {
 // Bei der Umstellung auf Winterzeit gibt es 02:00–02:45 zweimal. Die Zeilen stehen in
 // zeitlicher Reihenfolge, deshalb gilt: Ist die Sommerzeit-Lesart nicht später als die
 // vorige Zeile (prev), ist es das zweite Vorkommen (Winterzeit). Ohne vorige Zeile oder
-// bei nur einem Vorkommen im Blatt bleibt es die erste (Sommerzeit). Uhrzeiten, die es
-// bei der Umstellung auf Sommerzeit nicht gibt, verschiebt time.Date nach vorne.
-func viennaInstant(wall, prev time.Time) time.Time {
+// bei nur einem Vorkommen im Blatt bleibt es die erste (Sommerzeit).
+//
+// Uhrzeiten, die es in Wien nicht gibt (02:00–02:45 am Tag der Umstellung auf
+// Sommerzeit), liefern ok = false. Sie werden nicht still auf 03:00 verschoben, weil sie
+// dort mit der echten 03:00-Zeile zusammenfielen und einer der beiden Werte verloren ginge.
+func viennaInstant(wall, prev time.Time) (ts time.Time, ok bool) {
 	const layout = "2006-01-02 15:04:05"
 	want := wall.Format(layout)
 	base := time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), wall.Second(), 0, time.UTC)
@@ -426,11 +490,11 @@ func viennaInstant(wall, prev time.Time) time.Time {
 	}
 	switch {
 	case len(cands) == 0:
-		return time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), wall.Second(), 0, importLoc)
+		return time.Time{}, false
 	case len(cands) == 2 && !prev.IsZero() && !cands[0].After(prev):
-		return cands[1]
+		return cands[1], true
 	default:
-		return cands[0]
+		return cands[0], true
 	}
 }
 

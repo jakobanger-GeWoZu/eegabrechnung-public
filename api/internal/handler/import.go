@@ -73,6 +73,9 @@ type resolvedEnergieDaten struct {
 	periodStart   time.Time
 	periodEnd     time.Time
 	skippedMeters int
+	// warnings: Hinweise für die Oberfläche, z. B. nicht importierte Uhrzeiten aus der
+	// Sommerzeit-Lücke (importer.EnergieDatenHinweise).
+	warnings []string
 }
 
 // resolveEnergieDaten parses an Energiedaten XLSX and maps Zählpunkt IDs to meter_point UUIDs.
@@ -83,9 +86,15 @@ type resolvedEnergieDaten struct {
 // distinct-(Zählpunkt, day) pairs while still resolving each reading to the row that was
 // actually active on its own day.
 func (h *ImportHandler) resolveEnergieDaten(ctx context.Context, eegID uuid.UUID, tmpPath string) (*resolvedEnergieDaten, error) {
-	energyRows, err := importer.ParseEnergieDaten(tmpPath)
+	energyRows, hinweise, err := importer.ParseEnergieDatenMitHinweisen(tmpPath)
 	if err != nil {
 		return nil, err
+	}
+	var warnings []string
+	if txt := hinweise.Text(); txt != "" {
+		slog.Warn("Energiedaten-Import: Uhrzeiten aus der Sommerzeit-Lücke nicht importiert",
+			"eeg_id", eegID, "anzahl", len(hinweise.NichtVorhandeneUhrzeiten))
+		warnings = append(warnings, txt)
 	}
 
 	type zpDayKey struct {
@@ -153,6 +162,7 @@ func (h *ImportHandler) resolveEnergieDaten(ctx context.Context, eegID uuid.UUID
 		periodStart:   minTs,
 		periodEnd:     maxTs,
 		skippedMeters: len(notFoundZaehlpunkte),
+		warnings:      warnings,
 	}, nil
 }
 
@@ -401,6 +411,7 @@ func (h *ImportHandler) PreviewEnergieDaten(w http.ResponseWriter, r *http.Reque
 			"total_rows": 0, "new_rows": 0, "identical_rows": 0,
 			"conflict_rows": 0, "skipped_meters": parsed.skippedMeters,
 			"skipped_transition": skippedTransition,
+			"warnings":           parsed.warnings,
 		})
 		return
 	}
@@ -436,6 +447,7 @@ func (h *ImportHandler) PreviewEnergieDaten(w http.ResponseWriter, r *http.Reque
 		"conflict_rows":      conflictRows,
 		"skipped_meters":     parsed.skippedMeters,
 		"skipped_transition": skippedTransition,
+		"warnings":           parsed.warnings,
 	}
 	if !parsed.periodStart.IsZero() {
 		resp["period_start"] = parsed.periodStart.In(viennaLoc).Format("2006-01-02")
@@ -534,6 +546,9 @@ func (h *ImportHandler) ImportEnergieDaten(w http.ResponseWriter, r *http.Reques
 	}
 	if skippedTransition > 0 {
 		resp["skipped_transition"] = skippedTransition
+	}
+	if len(parsed.warnings) > 0 {
+		resp["warnings"] = parsed.warnings
 	}
 	jsonOK(w, resp)
 }
