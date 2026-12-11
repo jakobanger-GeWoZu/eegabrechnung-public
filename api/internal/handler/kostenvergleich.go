@@ -31,6 +31,7 @@ import (
 	"github.com/lutzerb/eegabrechnung/internal/billing"
 	"github.com/lutzerb/eegabrechnung/internal/domain"
 	"github.com/lutzerb/eegabrechnung/internal/econtrol"
+	"github.com/lutzerb/eegabrechnung/internal/invoice"
 	"github.com/lutzerb/eegabrechnung/internal/kostenvergleich"
 	"github.com/lutzerb/eegabrechnung/internal/repository"
 )
@@ -333,6 +334,11 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		mengen[r.Period] = r
 	}
 
+	// Fixkosten je Bezugs-Zählpunkt (heute angemeldete; vereinfachend für das ganze Jahr).
+	bezugZPs := nk.bezugZaehlpunkte(memberID)
+	// Umsatzsteuer auf die Einspeisung: dieselbe Regel wie auf der EEG-Gutschrift.
+	einspUSt := invoice.GenerationVATPct(member)
+
 	richtwertFehlt, einspeiseFehlt, netzFehlt := false, false, false
 	ermaessigungen := []float64{} // je Monat verwendete Ermäßigung, ohne Doppelte
 	varSumme := map[string]kostenvergleich.Ergebnis{}
@@ -355,7 +361,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		mg := kostenvergleich.Mengen{
 			VerbrauchKwh: row.WhTotalConsumption, EEGBezugKwh: row.WhCommunity,
 			ErzeugungKwh: row.WhTotalGeneration, EEGEinspeisungKwh: row.WhCommunityGen,
-			Monatsanteil: math.Min(tage/tageImMonat, 1),
+			Monatsanteil: math.Min(tage/tageImMonat, 1), BezugZaehlpunkte: bezugZPs,
 		}
 		if mg.VerbrauchKwh > 0 {
 			resp.Verbraucher = true
@@ -427,6 +433,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		if vertrag.EinspeiseCtKwh != nil {
 			t.EinspeiseCtKwh = *vertrag.EinspeiseCtKwh
 		}
+		t.EinspeiseUStPct = einspUSt
 		km.Ergebnis = kostenvergleich.Runde(kostenvergleich.Rechne(mg, t, regeln, eegBetr))
 		km.Gerechnet = true
 		for _, d := range kvVariantenDefs {
@@ -437,6 +444,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 			}
 			tv := tz.Tarif
 			tv.LieferantCtKwh, tv.LieferantGrundEur, tv.EinspeiseCtKwh = ct, grund, einsp
+			tv.EinspeiseUStPct = einspUSt
 			varSumme[d.key] = kostenvergleich.Addiere(varSumme[d.key], kostenvergleich.Runde(kostenvergleich.Rechne(mg, tv, regeln, eegBetr)))
 		}
 		id := tz.ID

@@ -8,7 +8,11 @@
 // Tarifkalkulator oder von Hand) und dem Vertrag des Mitglieds.
 //
 // Alle Energiemengen in kWh, Preise in ct/kWh netto bzw. €/Jahr netto. Ergebnisse
-// in € brutto (inkl. Umsatzsteuer), weil das Mitglied brutto zahlt.
+// in € brutto (inkl. Umsatzsteuer), weil das Mitglied brutto zahlt. Bei der
+// Einspeisung gilt auf beiden Seiten dieselbe Umsatzsteuer: die des Mitglieds als
+// Verkäufer (EinspeiseUStPct, dieselbe Regel wie auf seiner EEG-Gutschrift). Ob eine
+// Lieferung umsatzsteuerpflichtig ist und mit welchem Satz, hängt vom Verkäufer ab,
+// nicht vom Abnehmer; ein Abnehmer zahlt daher dieselbe Steuer wie die EEG.
 package kostenvergleich
 
 import "math"
@@ -31,8 +35,12 @@ type Tarif struct {
 	WeitereCtKwh   float64 `json:"weitere_abgaben_ct_kwh"`
 	WeitereEurJahr float64 `json:"weitere_abgaben_eur_jahr"`
 	UStPct         float64 `json:"ust_pct"`
-	// Einspeisung: Preis, den ein Abnehmer (Lieferant, OeMAG) für Überschuss zahlt.
+	// Einspeisung: Preis, den ein Abnehmer (Lieferant, OeMAG) für Überschuss zahlt, netto.
 	EinspeiseCtKwh float64 `json:"einspeise_ct_kwh"`
+	// EinspeiseUStPct: Umsatzsteuer des Mitglieds auf seine Einspeisung (0 bei Privatpersonen
+	// und Kleinunternehmern, 13 bei pauschalierten Landwirten, 20 bei Regelbesteuerung).
+	// Wird je Mitglied gesetzt (wie auf der EEG-Gutschrift), nicht gespeichert.
+	EinspeiseUStPct float64 `json:"einspeise_ust_pct"`
 	// Marktspanne für die Schwankungsbreite der Ersparnis (0 = unbekannt): günstigstes
 	// und durchschnittliches rechenbares Produkt aller Anbieter im Netzgebiet.
 	MarktMinCtKwh    float64 `json:"markt_min_ct_kwh"`
@@ -63,12 +71,16 @@ type Mengen struct {
 	EEGEinspeisungKwh float64 `json:"eeg_einspeisung_kwh"` // davon an die EEG (wh_community)
 	// Anteil des Monats, für den gerechnet wird (1 = ganzer Monat). Für Fixkosten.
 	Monatsanteil float64 `json:"monatsanteil"`
+	// BezugZaehlpunkte: Anzahl der Bezugs-Zählpunkte; Grundpreis, Netzpauschale und
+	// Förderpauschale fallen je Zählpunkt an. 0 = ohne Bezug keine Fixkosten (reiner
+	// Erzeuger), mit Bezug einer.
+	BezugZaehlpunkte int `json:"bezug_zaehlpunkte"`
 }
 
 // EEGBetraege kommen aus dem Probelauf der Abrechnung, brutto.
 type EEGBetraege struct {
 	BezugEur      float64 `json:"bezug_eur"`      // was die EEG für Bezug und Gebühren verrechnet
-	GutschriftEur float64 `json:"gutschrift_eur"` // was die EEG für die Einspeisung gutschreibt
+	GutschriftEur float64 `json:"gutschrift_eur"` // was die EEG für die Einspeisung gutschreibt (inkl. USt laut Gutschrift)
 }
 
 // Kosten ist die Aufteilung der Bezugskosten, brutto.
@@ -105,6 +117,15 @@ func Rechne(m Mengen, t Tarif, r Regeln, eeg EEGBetraege) Ergebnis {
 	if m.Monatsanteil <= 0 {
 		f = 0
 	}
+	// Fixkosten je Bezugs-Zählpunkt.
+	zp := float64(m.BezugZaehlpunkte)
+	if zp <= 0 {
+		zp = 0
+		if m.VerbrauchKwh > 0 {
+			zp = 1
+		}
+	}
+	f *= zp
 	ust := 1 + t.UStPct/100
 	sonst := t.SonstigeAbgabenPct / 100
 
@@ -126,7 +147,7 @@ func Rechne(m Mengen, t Tarif, r Regeln, eeg EEGBetraege) Ergebnis {
 	{
 		energie := ct(rest, t.LieferantCtKwh) + t.LieferantGrundEur*f
 		red := math.Min(math.Max(r.NetzReduktionPct, 0), 100) / 100
-		netz := ct(rest, t.NetzArbeitCtKwh) + ct(s, t.NetzArbeitCtKwh*(1-red)) + ct(c, t.NetzVerlustCtKwh) + t.NetzFixEurJahr*f
+		netz := ct(rest, t.NetzArbeitCtKwh) + ct(s, ErmaessigterArbeitspreis(t.NetzArbeitCtKwh, red*100)) + ct(c, t.NetzVerlustCtKwh) + t.NetzFixEurJahr*f
 		elBasis, foBasis := c, c
 		if r.ElAbgabeBefreit {
 			elBasis = rest
@@ -140,12 +161,14 @@ func Rechne(m Mengen, t Tarif, r Regeln, eeg EEGBetraege) Ergebnis {
 	ohne.SummeEur = ohne.LieferantEur + ohne.NetzEur + ohne.AbgabenEur
 	mit.SummeEur = mit.LieferantEur + mit.NetzEur + mit.AbgabenEur + mit.EEGEur
 
-	// Einspeisung: ohne EEG alles an den Abnehmer, mit EEG der Rest.
+	// Einspeisung: ohne EEG alles an den Abnehmer, mit EEG der Rest. Der Abnehmer zahlt
+	// dieselbe Umsatzsteuer wie die EEG auf ihrer Gutschrift (Steuer des Mitglieds).
 	g := math.Max(m.ErzeugungKwh, 0)
 	e := math.Min(math.Max(m.EEGEinspeisungKwh, 0), g)
-	eOhne := Erloes{AbnehmerEur: ct(g, t.EinspeiseCtKwh)}
+	eUSt := 1 + math.Max(t.EinspeiseUStPct, 0)/100
+	eOhne := Erloes{AbnehmerEur: ct(g, t.EinspeiseCtKwh) * eUSt}
 	eOhne.SummeEur = eOhne.AbnehmerEur
-	eMit := Erloes{AbnehmerEur: ct(g-e, t.EinspeiseCtKwh), EEGEur: eeg.GutschriftEur}
+	eMit := Erloes{AbnehmerEur: ct(g-e, t.EinspeiseCtKwh) * eUSt, EEGEur: eeg.GutschriftEur}
 	eMit.SummeEur = eMit.AbnehmerEur + eMit.EEGEur
 
 	res := Ergebnis{
@@ -156,6 +179,16 @@ func Rechne(m Mengen, t Tarif, r Regeln, eeg EEGBetraege) Ergebnis {
 	}
 	res.VorteilEur = res.ErsparnisEur + res.MehrerloesEur
 	return res
+}
+
+// ErmaessigterArbeitspreis: Arbeitspreis des Netznutzungsentgelts nach der Ermäßigung für
+// Energie aus der Gemeinschaft, kaufmännisch auf zwei Nachkommastellen in ct/kWh gerundet
+// (so die Verordnung laut Datenquelle netzentgelte-at).
+func ErmaessigterArbeitspreis(arbeitCtKwh, reduktionPct float64) float64 {
+	v := arbeitCtKwh * (1 - math.Min(math.Max(reduktionPct, 0), 100)/100)
+	// erst auf 6 Stellen, damit z. B. 4,165 nicht wegen der Gleitkommadarstellung abrundet
+	v = math.Round(v*1e6) / 1e6
+	return math.Round(v*100) / 100
 }
 
 // Addiere summiert Monatsergebnisse zu einem Zeitraum.

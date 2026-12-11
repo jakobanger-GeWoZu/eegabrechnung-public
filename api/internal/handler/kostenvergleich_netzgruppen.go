@@ -385,6 +385,17 @@ func (k *kvNetzKontext) mitglied(memberID uuid.UUID, nb []string, tarife []repos
 	return m, unbekannt, hinweise
 }
 
+// bezugZaehlpunkte: Anzahl der angemeldeten Bezugs-Zählpunkte eines Mitglieds.
+func (k *kvNetzKontext) bezugZaehlpunkte(memberID uuid.UUID) int {
+	n := 0
+	for _, z := range k.zps {
+		if z.MemberID == memberID && z.Richtung == "CONSUMPTION" {
+			n++
+		}
+	}
+	return n
+}
+
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
