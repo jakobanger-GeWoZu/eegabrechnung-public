@@ -5,6 +5,8 @@ export interface EdaPortalZugang {
   aktiv: boolean;
   email: string;
   passwort_gesetzt: boolean;
+  /** Gespeichertes Passwort nicht mehr lesbar (Schlüssel geändert): bitte neu eingeben. */
+  passwort_unlesbar?: boolean;
   portal_id: string;
   portal_id_manuell: boolean;
   auto_abruf: boolean;

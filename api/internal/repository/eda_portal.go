@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,10 +38,14 @@ type EDAPortalZugang struct {
 	Email           string
 	Passwort        string
 	PasswortGesetzt bool
-	PortalID        string
-	PortalIDManuell bool
-	AutoAbruf       bool
-	AktualisiertAm  time.Time
+	// PasswortUnlesbar: Es ist ein Passwort gespeichert, es lässt sich aber nicht
+	// entschlüsseln (z. B. CREDENTIAL_ENCRYPTION_KEY geändert). Dann gilt es als nicht
+	// gesetzt; der Admin muss es neu eingeben.
+	PasswortUnlesbar bool
+	PortalID         string
+	PortalIDManuell  bool
+	AutoAbruf        bool
+	AktualisiertAm   time.Time
 }
 
 // Zugang liest den Zugang; ohne Zeile (nil, nil).
@@ -57,13 +62,17 @@ func (r *EDAPortalRepository) Zugang(ctx context.Context, eegID uuid.UUID) (*EDA
 	if err != nil {
 		return nil, fmt.Errorf("eda portal zugang: %w", err)
 	}
-	z.PasswortGesetzt = enc != ""
 	if enc != "" {
 		pw, err := crypto.Decrypt(r.encKey, enc)
 		if err != nil {
-			return nil, fmt.Errorf("eda portal zugang: decrypt: %w", err)
+			// Nicht mit Fehler abbrechen: Die Einstellungen sollen sich trotzdem öffnen
+			// lassen, damit das Passwort neu eingegeben werden kann.
+			slog.Warn("eda portal zugang: password not decryptable", "eeg_id", eegID, "error", err)
+			z.PasswortUnlesbar = true
+		} else {
+			z.Passwort = pw
+			z.PasswortGesetzt = true
 		}
-		z.Passwort = pw
 	}
 	return &z, nil
 }

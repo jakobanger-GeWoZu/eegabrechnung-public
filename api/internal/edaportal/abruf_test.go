@@ -576,3 +576,11 @@ func TestAbrufOhneLetzteSeite(t *testing.T) {
 		t.Fatalf("mehrere Seiten ohne last_page: %s %q", a.Status, a.Meldung)
 	}
 }
+
+func TestAbrufPasswortUnlesbar(t *testing.T) {
+	ta := aufbau(t)
+	ta.speicher.zugang.Passwort, ta.speicher.zugang.PasswortGesetzt, ta.speicher.zugang.PasswortUnlesbar = "", false, true
+	if _, err := ta.dienst.Starte(context.Background(), ta.eeg.ID, "manuell", nil, nil); !errors.Is(err, ErrPasswortUnlesbar) {
+		t.Fatalf("erwartet ErrPasswortUnlesbar, bekommen %v", err)
+	}
+}

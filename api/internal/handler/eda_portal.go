@@ -30,14 +30,16 @@ func NewEDAPortalHandler(repo *repository.EDAPortalRepository, eegRepo *reposito
 }
 
 type edaPortalZugangJSON struct {
-	Eingerichtet    bool       `json:"eingerichtet"`
-	Aktiv           bool       `json:"aktiv"`
-	Email           string     `json:"email"`
-	PasswortGesetzt bool       `json:"passwort_gesetzt"`
-	PortalID        string     `json:"portal_id"`
-	PortalIDManuell bool       `json:"portal_id_manuell"`
-	AutoAbruf       bool       `json:"auto_abruf"`
-	AktualisiertAm  *time.Time `json:"aktualisiert_am,omitempty"`
+	Eingerichtet    bool   `json:"eingerichtet"`
+	Aktiv           bool   `json:"aktiv"`
+	Email           string `json:"email"`
+	PasswortGesetzt bool   `json:"passwort_gesetzt"`
+	// PasswortUnlesbar: gespeichertes Passwort nicht entschlüsselbar, bitte neu eingeben.
+	PasswortUnlesbar bool       `json:"passwort_unlesbar"`
+	PortalID         string     `json:"portal_id"`
+	PortalIDManuell  bool       `json:"portal_id_manuell"`
+	AutoAbruf        bool       `json:"auto_abruf"`
+	AktualisiertAm   *time.Time `json:"aktualisiert_am,omitempty"`
 }
 
 // Get handles GET /eegs/{eegID}/eda-portal — Zugang (ohne Passwort), letzte Abrufe.
@@ -55,7 +57,7 @@ func (h *EDAPortalHandler) Get(w http.ResponseWriter, r *http.Request) {
 	if z != nil {
 		zj = edaPortalZugangJSON{
 			Eingerichtet: z.Email != "" && z.PasswortGesetzt, Aktiv: z.Aktiv, Email: z.Email,
-			PasswortGesetzt: z.PasswortGesetzt, PortalID: z.PortalID, PortalIDManuell: z.PortalIDManuell,
+			PasswortGesetzt: z.PasswortGesetzt, PasswortUnlesbar: z.PasswortUnlesbar, PortalID: z.PortalID, PortalIDManuell: z.PortalIDManuell,
 			AutoAbruf: z.AutoAbruf, AktualisiertAm: &z.AktualisiertAm,
 		}
 	}
@@ -162,6 +164,9 @@ func (h *EDAPortalHandler) verbinden(r *http.Request, eegID uuid.UUID, rc string
 	if err != nil {
 		return nil, "", http.StatusInternalServerError, errors.New("Zugang nicht lesbar.")
 	}
+	if z != nil && z.PasswortUnlesbar {
+		return nil, "", http.StatusConflict, edaportal.ErrPasswortUnlesbar
+	}
 	if z == nil || z.Email == "" || z.Passwort == "" {
 		return nil, "", http.StatusConflict, errors.New("Bitte zuerst E-Mail-Adresse und Passwort des EDA-Portals speichern.")
 	}
@@ -241,7 +246,7 @@ func (h *EDAPortalHandler) StarteAbruf(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, edaportal.ErrLaeuftSchon):
 		jsonError(w, err.Error(), http.StatusConflict)
 		return
-	case errors.Is(err, edaportal.ErrNichtEingerichtet):
+	case errors.Is(err, edaportal.ErrNichtEingerichtet), errors.Is(err, edaportal.ErrPasswortUnlesbar):
 		jsonError(w, err.Error(), http.StatusConflict)
 		return
 	case errors.Is(err, edaportal.ErrZeitraum):
