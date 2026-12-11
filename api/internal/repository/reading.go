@@ -402,10 +402,11 @@ type PortalMonthlyEnergy struct {
 }
 
 // GetMemberMonthlyEnergy returns monthly aggregated energy for a member's meter points.
+// Monate sind Wiener Kalendermonate (wie MonthlySummaryForMember), nicht UTC-Monate.
 func (r *ReadingRepository) GetMemberMonthlyEnergy(ctx context.Context, memberID uuid.UUID) ([]PortalMonthlyEnergy, error) {
 	q := `
 		SELECT
-			TO_CHAR(DATE_TRUNC('month', er.ts), 'YYYY-MM') AS month,
+			TO_CHAR(DATE_TRUNC('month', er.ts AT TIME ZONE 'Europe/Vienna'), 'YYYY-MM') AS month,
 			COALESCE(SUM(CASE WHEN mp.energierichtung = 'CONSUMPTION' THEN er.wh_total     ELSE 0 END), 0) AS wh_total_consumption,
 			COALESCE(SUM(CASE WHEN mp.energierichtung = 'CONSUMPTION' THEN er.wh_self      ELSE 0 END), 0) AS wh_community,
 			COALESCE(SUM(CASE WHEN mp.energierichtung = 'GENERATION'  THEN er.wh_total     ELSE 0 END), 0) AS wh_total_generation,
@@ -414,7 +415,7 @@ func (r *ReadingRepository) GetMemberMonthlyEnergy(ctx context.Context, memberID
 		JOIN meter_points mp ON mp.id = er.meter_point_id
 		WHERE mp.member_id = $1
 		  AND er.quality != 'L3'
-		GROUP BY DATE_TRUNC('month', er.ts)
+		GROUP BY DATE_TRUNC('month', er.ts AT TIME ZONE 'Europe/Vienna')
 		ORDER BY month DESC
 		LIMIT 24
 	`

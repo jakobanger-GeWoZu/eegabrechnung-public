@@ -236,10 +236,12 @@ type monthlyKwhRow struct {
 }
 
 // loadMonthlyKwh queries monthly wh_self (consumption) and wh_community (generation) sums
-// for a member over a period. Mirrors MonthlySummaryForMember in repository/reading.go.
+// for a member over a period. Mirrors MonthlySummaryForMember in repository/reading.go:
+// Wiener Kalendermonate. month ist ein timestamp ohne Zone; Jahr und Monat darin sind die
+// Wiener Werte (unabhängig von der Zeitzone der Datenbanksitzung).
 func loadMonthlyKwh(ctx context.Context, db *pgxpool.Pool, memberID uuid.UUID, from, to time.Time) ([]monthlyKwhRow, error) {
 	q := `
-		SELECT date_trunc('month', er.ts) AS month,
+		SELECT date_trunc('month', er.ts AT TIME ZONE 'Europe/Vienna') AS month,
 		       COALESCE(SUM(CASE WHEN mp.energierichtung = 'CONSUMPTION' THEN er.wh_self      ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN mp.energierichtung = 'GENERATION'  THEN er.wh_community ELSE 0 END), 0)
 		FROM meter_points mp
@@ -248,7 +250,7 @@ func loadMonthlyKwh(ctx context.Context, db *pgxpool.Pool, memberID uuid.UUID, f
 		  AND er.ts >= $2
 		  AND er.ts <= $3
 		  AND er.quality <> 'L3'
-		GROUP BY date_trunc('month', er.ts)
+		GROUP BY date_trunc('month', er.ts AT TIME ZONE 'Europe/Vienna')
 		ORDER BY month ASC`
 	rows, err := db.Query(ctx, q, memberID, from, to)
 	if err != nil {
