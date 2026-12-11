@@ -26,6 +26,13 @@ const (
 	// Eigendeckung. Newer exports have BOTH columns, and there this one is empty — so it is
 	// used only for meters that have no "Restüberschuss" column at all.
 	colTypeSurplusFallback
+	// colTypeScaledTotal: "Erzeugung lt. Messung entsprechend dem Teilnahmefaktor und EC-ID"
+	// (OBIS 2.9.0 G.01T) = generation × Teilnahmefaktor. "Restüberschuss bei EG und je ZP"
+	// (2.9.0 P.01T) refers to the same community share, so this column is the basis for
+	// wh_community when a Restüberschuss column exists — same as the EDA path
+	// (buildReadingsFromCRMsg: wh_community = G.01T − P.01T). wh_total stays the full
+	// generation (G.01) in both.
+	colTypeScaledTotal
 )
 
 func classifyColumn(header string) colType {
@@ -47,10 +54,11 @@ func classifyColumn(header string) colType {
 		return colTypeResidual
 	case strings.Contains(h, "gemeinschaftsüberschuss"):
 		return colTypeSurplusFallback
-	// "Erzeugung lt. Messung entsprechend dem Teilnahmefaktor" = total × factor, NOT community share
-	// → ignored: community is derived from total - residual instead
+	// "Erzeugung lt. Messung entsprechend dem Teilnahmefaktor" = total × factor (G.01T).
+	// Not the community share itself — basis for community = scaled total − Restüberschuss.
+	// The consumption counterpart ("Verbrauch lt. Messung …") stays ignored, as in the EDA path.
 	case strings.Contains(h, "erzeugung lt. messung"):
-		return colTypeUnknown
+		return colTypeScaledTotal
 	default:
 		return colTypeUnknown
 	}
@@ -245,6 +253,11 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 		// "Gemeinschaftsüberschuss" column, used as residual only when residual is absent.
 		surplusFallback     int
 		surplusFallbackQual int
+		// "Erzeugung lt. Messung entsprechend dem Teilnahmefaktor" (G.01T); -1 if absent.
+		scaledTotal int
+		// true when residual is the real "Restüberschuss" column (P.01T, same basis as
+		// G.01T) and not the "Gemeinschaftsüberschuss" fallback.
+		residualIsScaled bool
 	}
 	isQualityCol := func(col int) bool {
 		if col < 0 || col >= len(meterRow) {
@@ -261,7 +274,7 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 		mc := meterColMap[meter]
 		if mc == nil {
 			mc = &meterCols{total: -1, community: -1, self: -1, residual: -1, totalQual: -1, communityQual: -1, selfQual: -1, residualQual: -1,
-				surplusFallback: -1, surplusFallbackQual: -1}
+				surplusFallback: -1, surplusFallbackQual: -1, scaledTotal: -1}
 			meterColMap[meter] = mc
 		}
 		qualCol := -1
@@ -288,6 +301,11 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 			if mc.residual < 0 {
 				mc.residual = col
 				mc.residualQual = qualCol
+				mc.residualIsScaled = true
+			}
+		case colTypeScaledTotal:
+			if mc.scaledTotal < 0 {
+				mc.scaledTotal = col
 			}
 		case colTypeSurplusFallback:
 			if mc.surplusFallback < 0 {
@@ -326,9 +344,17 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 
 			// For generation meters: derive community as total − residual (grid export).
 			// This gives the actual EEG community share per 15-min interval.
+			// With a Teilnahmefaktor below 100 % (Mehrfachteilnahme) the Restüberschuss
+			// refers to the community's share only, so the basis is the factor-scaled
+			// generation (G.01T) when the file has that column and the cell is filled —
+			// same as the EDA path. At 100 % both columns are equal (no change).
 			if mc.residual >= 0 {
 				residual := getFloat(paddedRow, mc.residual)
-				community = total - residual
+				basis := total
+				if mc.residualIsScaled && getString(paddedRow, mc.scaledTotal) != "" {
+					basis = getFloat(paddedRow, mc.scaledTotal)
+				}
+				community = basis - residual
 				if community < 0 {
 					community = 0
 				}
