@@ -8,11 +8,16 @@ import Link from "next/link";
 import CopyLinkButton from "./CopyLinkButton";
 import OnboardingActions from "./OnboardingActions";
 import OnboardingManualCreateButton from "./OnboardingManualCreateButton";
+import { parseSort, sortHref, sortItems } from "@/lib/sort";
+import { SortLink } from "@/components/sort-header";
 
 interface Props {
   params: Promise<{ eegId: string }>;
-  searchParams: Promise<{ status?: string }>;
+  searchParams: Promise<{ status?: string; sort?: string; dir?: string }>;
 }
+
+const ONBOARDING_SORT_KEYS = ["name", "email", "typ", "status", "datum"] as const;
+type OnboardingSortKey = (typeof ONBOARDING_SORT_KEYS)[number];
 
 interface OnboardingRequest {
   id: string;
@@ -52,8 +57,7 @@ async function fetchOnboarding(
   return Array.isArray(data) ? data : [];
 }
 
-function StatusBadge({ status }: { status: string }) {
-  const map: Record<string, { label: string; cls: string }> = {
+const STATUS_BADGES: Record<string, { label: string; cls: string }> = {
     admin_created: { label: "Bestätigung ausstehend", cls: "bg-orange-100 text-orange-800" },
     pending: { label: "In Prüfung", cls: "bg-yellow-100 text-yellow-800" },
     approved: { label: "Genehmigt", cls: "bg-blue-100 text-blue-800" },
@@ -62,7 +66,10 @@ function StatusBadge({ status }: { status: string }) {
     eda_sent: { label: "EDA gesendet", cls: "bg-blue-100 text-blue-800" },
     eda_rejected: { label: "EDA abgelehnt", cls: "bg-red-100 text-red-800" },
     active: { label: "Aktiv", cls: "bg-green-100 text-green-800" },
-  };
+};
+
+function StatusBadge({ status }: { status: string }) {
+  const map = STATUS_BADGES;
   const cfg = map[status] || {
     label: status,
     cls: "bg-slate-100 text-slate-700",
@@ -76,12 +83,14 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
+const MEMBER_TYPE_LABELS: Record<string, string> = {
+  CONSUMER: "Verbraucher",
+  PRODUCER: "Erzeuger",
+  PROSUMER: "Prosumer",
+};
+
 function MemberTypeBadge({ type }: { type: string }) {
-  const map: Record<string, string> = {
-    CONSUMER: "Verbraucher",
-    PRODUCER: "Erzeuger",
-    PROSUMER: "Prosumer",
-  };
+  const map = MEMBER_TYPE_LABELS;
   return <span className="text-slate-700">{map[type] || type}</span>;
 }
 
@@ -117,7 +126,10 @@ export default async function OnboardingAdminPage({ params, searchParams }: Prop
   if (!session) redirect("/auth/signin");
 
   const { eegId } = await params;
-  const { status: spStatus } = await searchParams;
+  const sp = await searchParams;
+  const { status: spStatus } = sp;
+  // Standard: neueste Anträge zuerst
+  const sort = parseSort(sp.sort, sp.dir, ONBOARDING_SORT_KEYS, "datum", sp.sort ? "asc" : "desc");
   const statusFilter = spStatus || "";
 
   let eeg = null;
@@ -151,6 +163,20 @@ export default async function OnboardingAdminPage({ params, searchParams }: Prop
       : statusFilter
       ? requests.filter((r) => r.status === statusFilter)
       : requests.filter((r) => r.status !== "rejected" && r.status !== "converted" && r.status !== "active"); // default: open items only
+
+  // Name: Nachname (name2), sonst name1 (Firma/Verein); Gleichstand nach name1
+  const reqLastName = (r: OnboardingRequest) => (r.name2 || "").trim() || r.name1;
+  const sortValue: Record<OnboardingSortKey, (r: OnboardingRequest) => string> = {
+    name: reqLastName,
+    email: (r) => r.email,
+    typ: (r) => MEMBER_TYPE_LABELS[r.member_type] || r.member_type,
+    status: (r) => STATUS_BADGES[r.status]?.label || r.status,
+    datum: (r) => r.created_at,
+  };
+  const sorted = sortItems(filtered, sortValue[sort.key], sort.dir, reqLastName, (r) => r.name1);
+  const header = (key: OnboardingSortKey, label: string) => (
+    <SortLink href={sortHref(`/eegs/${eegId}/onboarding`, sp, key, sort)} label={label} active={sort.key === key} dir={sort.dir} />
+  );
 
   const counts = requests.reduce(
     (acc, r) => {
@@ -278,22 +304,22 @@ export default async function OnboardingAdminPage({ params, searchParams }: Prop
             <thead className="bg-slate-50 border-b border-slate-200">
               <tr>
                 <th className="text-left px-4 py-3 font-medium text-slate-600">
-                  Name
+                  {header("name", "Name")}
                 </th>
                 <th className="text-left px-4 py-3 font-medium text-slate-600">
-                  E-Mail
+                  {header("email", "E-Mail")}
                 </th>
                 <th className="text-left px-4 py-3 font-medium text-slate-600">
-                  Typ
+                  {header("typ", "Typ")}
                 </th>
                 <th className="text-left px-4 py-3 font-medium text-slate-600">
                   Zählpunkte
                 </th>
                 <th className="text-left px-4 py-3 font-medium text-slate-600">
-                  Status
+                  {header("status", "Status")}
                 </th>
                 <th className="text-left px-4 py-3 font-medium text-slate-600">
-                  Datum
+                  {header("datum", "Datum")}
                 </th>
                 <th className="text-left px-4 py-3 font-medium text-slate-600">
                   Aktionen
@@ -301,7 +327,7 @@ export default async function OnboardingAdminPage({ params, searchParams }: Prop
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filtered.map((req) => (
+              {sorted.map((req) => (
                 <tr key={req.id} className="hover:bg-slate-50 transition-colors">
                   <td className="px-4 py-3">
                     <Link href={`/eegs/${eegId}/onboarding/${req.id}`} className="font-medium text-blue-700 hover:underline">

@@ -6,7 +6,7 @@
 // @contact.name   eegabrechnung Support
 // @contact.email  support@eeg.at
 
-// @license.name  MIT
+// @license.name  AGPL-3.0-only with Commons Clause
 
 // @host      localhost:8101
 // @BasePath  /api/v1
@@ -113,7 +113,7 @@ func main() {
 
 	// Handlers
 	eegHandler := handler.NewEEGHandler(eegRepo, memberRepo, meterPointRepo, participationRepo, extraMeterRepo)
-	importHandler := handler.NewImportHandler(eegRepo, memberRepo, meterPointRepo, readingRepo)
+	importHandler := handler.NewImportHandler(eegRepo, memberRepo, meterPointRepo, readingRepo, repository.NewParticipationRepository(pool))
 	billingSvc.SetOutbox(emailOutboxRepo)
 	billingHandler := handler.NewBillingHandler(billingSvc, invoiceRepo, billingRunRepo, memberRepo, eegRepo, emailLogRepo, referralBonusRepo)
 	memberHandler := handler.NewMemberHandler(memberRepo, meterPointRepo, eegRepo, edaProcessRepo, jobRepo, participationRepo)
@@ -351,6 +351,8 @@ func main() {
 		// Grußformel der Portal-Mails (eegs.mail_signature, leer = „Ihr EEG-Team").
 		r.Get("/eegs/{eegID}/eda-share-type", eegHandler.GetEdaShareType)
 		r.Put("/eegs/{eegID}/eda-share-type", eegHandler.PutEdaShareType)
+		r.Get("/eegs/{eegID}/eda-transport", eegHandler.GetEdaTransport)
+		r.Put("/eegs/{eegID}/eda-transport", eegHandler.PutEdaTransport)
 		// Now-Cast: standardmäßig aus. Ohne NOWCAST_ENABLED=true gibt es diese
 		// Routen nicht (404), und die Web-Oberfläche blendet Tab und Felder aus.
 		if os.Getenv("NOWCAST_ENABLED") == "true" {
@@ -365,6 +367,9 @@ func main() {
 		}
 		r.Get("/eegs/{eegID}/mail-settings", eegHandler.GetMailSettings)
 		r.Put("/eegs/{eegID}/mail-settings", eegHandler.PutMailSettings)
+		r.Get("/eegs/{eegID}/smtp-auth", eegHandler.GetSMTPAuth)
+		r.Put("/eegs/{eegID}/smtp-auth", eegHandler.PutSMTPAuth)
+		r.Post("/eegs/{eegID}/smtp-auth/test", eegHandler.TestSMTPAuth)
 		r.Delete("/eegs/{eegID}", eegHandler.DeleteEEG)
 		r.Get("/eegs/{eegID}/members", eegHandler.ListMembers)
 

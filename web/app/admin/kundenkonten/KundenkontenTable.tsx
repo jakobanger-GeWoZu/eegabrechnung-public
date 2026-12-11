@@ -1,7 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { EEG } from "@/lib/api";
+import { sortItems, type SortDir } from "@/lib/sort";
+import { SortButton } from "@/components/sort-header";
 
 const TYP_COLORS: Record<string, string> = {
   EEG: "bg-blue-50 text-blue-700",
@@ -20,8 +22,13 @@ interface Props {
   assignAction: (formData: FormData) => Promise<void>;
 }
 
-export function KundenkontenTable({ eegs, missingCounts, setStartAction, assignAction }: Props) {
+export function KundenkontenTable({ eegs: unsorted, missingCounts, setStartAction, assignAction }: Props) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [sortDir, setSortDir] = useState<SortDir>("asc");
+  const eegs = useMemo(
+    () => sortItems(unsorted, (e) => e.display_name || e.name, sortDir),
+    [unsorted, sortDir],
+  );
 
   function toggle(id: string, checked: boolean) {
     setSelected((prev) => {
@@ -65,7 +72,14 @@ export function KundenkontenTable({ eegs, missingCounts, setStartAction, assignA
                     className="rounded border-slate-300 text-blue-700 focus:ring-blue-500"
                   />
                 </th>
-                <th className="text-left px-5 py-3 text-xs font-medium text-slate-500">Energiegemeinschaft</th>
+                <th className="text-left px-5 py-3 text-xs font-medium text-slate-500">
+                  <SortButton
+                    label="Energiegemeinschaft"
+                    active
+                    dir={sortDir}
+                    onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
+                  />
+                </th>
                 <th className="text-left px-5 py-3 text-xs font-medium text-slate-500">Ohne Kundenkonto</th>
                 <th className="text-left px-5 py-3 text-xs font-medium text-slate-500">Startnummer</th>
               </tr>

@@ -63,7 +63,7 @@ Diese Felder werden bei der Genehmigung auf das Mitglied übertragen und beeinfl
         ↓
 5. Admin sieht Antrag in der Verwaltungsansicht
         ↓
-6a. Genehmigung: POST /api/v1/eegs/{eegId}/onboarding/{id}/convert
+6a. Genehmigung: PATCH /api/v1/eegs/{eegId}/onboarding/{id}  mit {"status": "approved"}
     → atomare Erstellung: Mitglied + Zählpunkte + EDA Anmeldung
 6b. Ablehnung: DELETE /api/v1/eegs/{eegId}/onboarding/{id}
 ```
@@ -91,7 +91,7 @@ Die Seite zeigt alle eingegangenen Anträge mit ihrem aktuellen Status.
 
 | Aktion | Endpunkt | Effekt |
 |--------|----------|--------|
-| Genehmigen & Konvertieren | `POST /api/v1/eegs/{eegId}/onboarding/{id}/convert` | Legt Mitglied, Zählpunkte und EDA Anmeldung (EC_EINZEL_ANM) an |
+| Genehmigen & Konvertieren | `PATCH /api/v1/eegs/{eegId}/onboarding/{id}` mit `{"status": "approved"}` | Legt Mitglied, Zählpunkte und EDA Anmeldung (EC_REQ_ONL) an |
 | Ablehnen | `DELETE /api/v1/eegs/{eegId}/onboarding/{id}` | Markiert Antrag als `rejected` und löscht ihn |
 
 <div class="tip">Die Konvertierung ist atomar: Schlägt eines der Teilschritte fehl (z.B. EDA-Anmeldung), wird die gesamte Transaktion zurückgerollt. Der Antrag bleibt dann im Status <code>pending</code> und kann erneut konvertiert werden.</div>
@@ -120,7 +120,7 @@ Dieser Link kann auf der Website der EEG, per E-Mail oder in sozialen Medien get
 |---------|------|------|--------------|
 | `POST` | `/api/v1/public/eegs/{eegId}/onboarding` | — | Antrag einreichen (öffentlich) |
 | `GET` | `/api/v1/eegs/{eegId}/onboarding` | Bearer | Alle Anträge auflisten (Admin) |
-| `POST` | `/api/v1/eegs/{eegId}/onboarding/{id}/convert` | Bearer | Genehmigen & Mitglied anlegen |
+| `PATCH` | `/api/v1/eegs/{eegId}/onboarding/{id}` | Bearer | Status setzen; `approved` genehmigt und legt das Mitglied an |
 | `DELETE` | `/api/v1/eegs/{eegId}/onboarding/{id}` | Bearer | Antrag ablehnen / löschen |
 
 ---

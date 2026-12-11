@@ -2,11 +2,18 @@ import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { listEEGs, type EEG } from "@/lib/api";
 import Link from "next/link";
-import EEGTable from "@/components/eeg-table";
+import EEGTable, { EEG_SORT_KEYS } from "@/components/eeg-table";
+import { parseSort } from "@/lib/sort";
 
-export default async function EEGsPage() {
+interface Props {
+  searchParams: Promise<{ sort?: string; dir?: string }>;
+}
+
+export default async function EEGsPage({ searchParams }: Props) {
   const session = await auth();
   if (!session) redirect("/auth/signin");
+  const sp = await searchParams;
+  const sort = parseSort(sp.sort, sp.dir, EEG_SORT_KEYS, "name");
 
   let eegs: EEG[] = [];
   let error: string | null = null;
@@ -44,7 +51,7 @@ export default async function EEGsPage() {
         </div>
       )}
 
-      <EEGTable eegs={eegs} />
+      <EEGTable eegs={eegs} sort={sort} params={sp} />
     </div>
   );
 }
