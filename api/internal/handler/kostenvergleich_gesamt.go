@@ -37,6 +37,7 @@ type kvGesamtAntwort struct {
 	Varianten           []kvVariante             `json:"varianten"`
 	Spanne              *kvSpanne                `json:"spanne,omitempty"`
 	DatenquelleEControl bool                     `json:"datenquelle_econtrol"`
+	Quellen             kvQuellen                `json:"quellen"`
 	Hinweise            []string                 `json:"hinweise"`
 }
 
@@ -45,7 +46,7 @@ type kvGesamtAntwort struct {
 var kvGesamtSperre sync.Map // eegID → *sync.Mutex
 
 func (h *KostenvergleichHandler) rechneGesamt(ctx context.Context, eeg *domain.EEG, jahr int) (kvGesamtAntwort, error) {
-	resp := kvGesamtAntwort{Jahr: jahr, Mitglieder: []kvGesamtMitglied{}, Varianten: []kvVariante{}, Hinweise: []string{}}
+	resp := kvGesamtAntwort{Jahr: jahr, Mitglieder: []kvGesamtMitglied{}, Varianten: []kvVariante{}, Hinweise: []string{}, Quellen: neueQuellen()}
 	members, err := h.memberRepo.ListByEeg(ctx, eeg.ID)
 	if err != nil {
 		return resp, err
@@ -56,6 +57,7 @@ func (h *KostenvergleichHandler) rechneGesamt(ctx context.Context, eeg *domain.E
 	varZahl := map[string]int{}
 	hinweise := map[string]bool{}
 	anderesNetz := false
+	marktQuellen := []kvHerkunft{}
 	for _, m := range members {
 		if err := ctx.Err(); err != nil {
 			return resp, err
@@ -82,6 +84,18 @@ func (h *KostenvergleichHandler) rechneGesamt(ctx context.Context, eeg *domain.E
 			resp.DatenquelleEControl = true
 		}
 		anderesNetz = anderesNetz || a.LieferantAnderesNetz
+		for _, q := range a.Quellen.Markt {
+			kvMerke(&marktQuellen, q)
+		}
+		for _, q := range a.Quellen.Lieferant {
+			kvMerke(&resp.Quellen.Lieferant, q)
+		}
+		for _, q := range a.Quellen.Einspeisung {
+			kvMerke(&resp.Quellen.Einspeisung, q)
+		}
+		for _, q := range a.Quellen.Netz {
+			kvMerke(&resp.Quellen.Netz, q)
+		}
 		if gm.Gerechnet {
 			resp.AnzahlGerechnet++
 			resp.Summe = kostenvergleich.Addiere(resp.Summe, a.Summe)
@@ -128,9 +142,8 @@ func (h *KostenvergleichHandler) rechneGesamt(ctx context.Context, eeg *domain.E
 		fehlt[k] = !varVoll[k] || varZahl[k] != resp.AnzahlGerechnet
 	}
 	resp.Varianten, resp.Spanne = kvVariantenAntwort(resp.Summe, false, varSumme, fehlt, true)
-	if anderesNetz {
-		kvVariantenAnderesNetz(resp.Varianten)
-	}
+	resp.Quellen.Markt = marktQuellen
+	kvVariantenBeschriften(resp.Varianten, marktQuellen, anderesNetz)
 	// „Wie gerechnet“ (je Mitglied eigener Vertrag oder Richtwert) als erste Zeile.
 	if resp.AnzahlGerechnet > 0 {
 		haupt := kvVariante{Key: "gerechnet", Label: "Wie gerechnet (eigener Vertrag des Mitglieds, sonst Richtwert der EEG)",

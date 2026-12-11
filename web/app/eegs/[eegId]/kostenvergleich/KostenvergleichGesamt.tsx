@@ -5,8 +5,8 @@
 
 import { useCallback, useState } from "react";
 import Link from "next/link";
-import { SpanneAnzeige } from "@/components/kostenvergleich-ansicht";
-import { ECONTROL_HAFTUNG, VARIANTE_KURZ, eur, kwh, type KVGesamt } from "@/lib/kostenvergleich";
+import { QuellenAngaben, SpanneAnzeige } from "@/components/kostenvergleich-ansicht";
+import { VARIANTE_KURZ, eur, kwh, type KVGesamt } from "@/lib/kostenvergleich";
 
 const MARKT = ["landesversorger", "durchschnitt", "guenstigster"];
 
@@ -81,7 +81,7 @@ export default function KostenvergleichGesamt({ eegId }: { eegId: string }) {
           )}
 
           <div className="rounded-xl border border-slate-200 bg-white p-6">
-            <SpanneAnzeige varianten={data.varianten} spanne={data.spanne} wir
+            <SpanneAnzeige varianten={data.varianten} spanne={data.spanne} wir quellen={data.quellen}
               verbraucher={(m?.verbrauch_kwh ?? 0) > 0} erzeuger={(m?.erzeugung_kwh ?? 0) > 0} />
           </div>
 
@@ -121,16 +121,8 @@ export default function KostenvergleichGesamt({ eegId }: { eegId: string }) {
 
           <footer className="space-y-2 border-t border-slate-200 pt-3 text-xs text-slate-500">
             <p>Schätzung, keine Rechnung. Beträge brutto inkl. Umsatzsteuer; EEG-Beträge aus einem Probelauf der Abrechnung je Monat.</p>
-            {data.datenquelle_econtrol && (
-              <>
-                <p>
-                  <a href="https://www.e-control.at/tarifkalkulator" target="_blank" rel="noopener noreferrer" className="font-medium text-slate-700 underline">
-                    Datenquelle: E-Control Tarifkalkulator
-                  </a>
-                </p>
-                <p>{ECONTROL_HAFTUNG}</p>
-              </>
-            )}
+            <QuellenAngaben quellen={data.quellen} econtrol={data.datenquelle_econtrol} wir
+              verbraucher={(m?.verbrauch_kwh ?? 0) > 0} erzeuger={(m?.erzeugung_kwh ?? 0) > 0} />
           </footer>
         </>
       )}

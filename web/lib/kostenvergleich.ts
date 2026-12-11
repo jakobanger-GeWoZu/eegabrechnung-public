@@ -43,9 +43,32 @@ export interface KVAntwort {
   einspeisung: { quelle: "mitglied" | "richtwert" | "fehlt"; ct_kwh: number };
   tarife: { id: string; quelle: string; gueltig_ab: string; netzbetreiber: string; abgerufen_am?: string; tarif: KVTarif }[];
   vertrag: KVVertrag; plz: string; netzbetreiber: string[]; datenquelle_econtrol: boolean; hinweise: string[];
-  richtwert_anderes_netz?: boolean; lieferant_anderes_netz?: boolean;
+  richtwert_anderes_netz?: boolean; lieferant_anderes_netz?: boolean; quellen?: KVQuellen;
   varianten: KVVariante[]; spanne?: KVSpanne;
 }
+
+// Herkunft der Werte eines Bausteins (API: kvHerkunft).
+export interface KVHerkunft { art: "econtrol" | "manuell" | "mitglied" | "datenquelle"; abgerufen_am?: string; stand?: string; testumgebung?: boolean }
+export interface KVQuellen { lieferant: KVHerkunft[]; einspeisung: KVHerkunft[]; markt: KVHerkunft[]; netz: KVHerkunft[] }
+
+const datumKurz = (iso?: string) => (iso ? new Date(iso).toLocaleDateString("de-AT") : "");
+
+// Quellenangabe eines Bausteins in Worten. mitgliedWort: wie die eigene Angabe heißt.
+export function herkunftText(l: KVHerkunft[] | undefined, mitgliedWort: string): string {
+  if (!l || l.length === 0) return "";
+  const teile = l.map((h) => {
+    switch (h.art) {
+      case "econtrol": return `E-Control Tarifkalkulator${h.abgerufen_am ? ` (abgerufen am ${datumKurz(h.abgerufen_am)})` : ""}${h.testumgebung ? ", Testumgebung" : ""}`;
+      case "datenquelle": return `Verordnungen und Gesetze laut Datenquelle netzentgelte-at${h.stand ? ` (Stand ${h.stand})` : ""}`;
+      case "mitglied": return mitgliedWort;
+      default: return "von der Energiegemeinschaft eingetragen";
+    }
+  });
+  return [...new Set(teile)].join("; ");
+}
+
+// nurEControl: alle Werte des Bausteins stammen aus dem Tarifkalkulator.
+export const nurEControl = (l: KVHerkunft[] | undefined) => !!l && l.length > 0 && l.every((h) => h.art === "econtrol");
 
 // Ergebnis mit anderen Lieferanten-/Einspeisepreisen (Schwankungsbreite).
 export interface KVVariante {
@@ -59,7 +82,7 @@ export interface KVGesamt {
   jahr: number; anzahl_gerechnet: number; summe: KVErgebnis; summe_mengen: KVMengen;
   mitglieder: { member_id: string; mitglieds_nr: string; name: string; verbraucher: boolean; erzeuger: boolean; gerechnet: boolean;
     vorteil_eur: number; varianten: Record<string, number> }[];
-  varianten: KVVariante[]; spanne?: KVSpanne; datenquelle_econtrol: boolean; hinweise: string[];
+  varianten: KVVariante[]; spanne?: KVSpanne; datenquelle_econtrol: boolean; hinweise: string[]; quellen?: KVQuellen;
 }
 
 export interface KVZugang {

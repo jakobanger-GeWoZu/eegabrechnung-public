@@ -5,13 +5,52 @@
 
 import { Fragment, useState } from "react";
 import {
-  KVAntwort, KVKosten, KVVertrag, KVVariante, KVSpanne, ECONTROL_HAFTUNG, VARIANTE_KURZ, eur, kwh, ct, monatName,
+  KVAntwort, KVKosten, KVVertrag, KVVariante, KVSpanne, KVQuellen, ECONTROL_HAFTUNG, VARIANTE_KURZ, eur, kwh, ct, monatName,
+  herkunftText, nurEControl,
 } from "@/lib/kostenvergleich";
 
-// Schwankungsbreite: Vorteil durch die EEG gegenüber verschiedenen Vergleichstarifen.
-export function SpanneAnzeige({ varianten, spanne, erzeuger, verbraucher, wir }: {
-  varianten: KVVariante[]; spanne?: KVSpanne; erzeuger: boolean; verbraucher: boolean; wir?: boolean;
+// Quellenangaben je Baustein: woher Lieferant, Einspeisung, Netz und Marktwerte stammen und
+// was eigene Berechnung ist. Bei Werten aus dem Tarifkalkulator zusätzlich der von E-Control
+// verlangte Hinweis mit Link und Haftungsausschluss.
+export function QuellenAngaben({ quellen, econtrol, erzeuger, verbraucher, wir }: {
+  quellen?: KVQuellen; econtrol: boolean; erzeuger: boolean; verbraucher: boolean; wir?: boolean;
 }) {
+  const eigen = wir ? "Vertrag des Mitglieds" : "Ihre eigene Angabe";
+  const zeilen: [string, string][] = [];
+  if (verbraucher) zeilen.push(["Stromlieferant", herkunftText(quellen?.lieferant, eigen)]);
+  if (erzeuger) zeilen.push(["Einspeisung (Abnehmer)", herkunftText(quellen?.einspeisung, eigen)]);
+  zeilen.push(["Netzentgelte und Abgaben", herkunftText(quellen?.netz, eigen)]);
+  if (quellen && quellen.markt.length > 0) {
+    zeilen.push(["Durchschnitt und günstigstes Angebot", `eigene Berechnung auf Grundlage: ${herkunftText(quellen.markt, eigen)}`]);
+  }
+  zeilen.push(["Aufteilung, Ersparnis und Vergleich", "eigene Berechnung der Energiegemeinschaft auf Grundlage dieser Werte, der Messdaten und der eigenen Abrechnung"]);
+  const test = quellen && [...quellen.lieferant, ...quellen.einspeisung, ...quellen.markt].some((h) => h.testumgebung);
+  return (
+    <div className="space-y-1">
+      <p className="font-medium text-slate-600">Quellen</p>
+      <ul className="space-y-0.5">
+        {zeilen.filter(([, t]) => t).map(([k, t]) => <li key={k}><span className="text-slate-600">{k}:</span> {t}</li>)}
+      </ul>
+      {test && <p className="text-amber-700">Werte aus der Testumgebung des Tarifkalkulators: nur zum Ausprobieren, nicht für Mitglieder.</p>}
+      {econtrol && (
+        <>
+          <p>
+            <a href="https://www.e-control.at/tarifkalkulator" target="_blank" rel="noopener noreferrer" className="font-medium text-slate-700 underline">
+              Datenquelle: E-Control Tarifkalkulator
+            </a>
+          </p>
+          <p>{ECONTROL_HAFTUNG}</p>
+        </>
+      )}
+    </div>
+  );
+}
+
+// Schwankungsbreite: Vorteil durch die EEG gegenüber verschiedenen Vergleichstarifen.
+export function SpanneAnzeige({ varianten, spanne, erzeuger, verbraucher, wir, quellen }: {
+  varianten: KVVariante[]; spanne?: KVSpanne; erzeuger: boolean; verbraucher: boolean; wir?: boolean; quellen?: KVQuellen;
+}) {
+  const marktEC = nurEControl(quellen?.markt);
   if (varianten.length === 0) return null;
   const nurEine = !spanne || spanne.min_vorteil_eur === spanne.max_vorteil_eur;
   return (
@@ -47,8 +86,16 @@ export function SpanneAnzeige({ varianten, spanne, erzeuger, verbraucher, wir }:
         </table>
       </div>
       <p className="text-xs text-slate-500">
-        Durchschnitt und günstigstes Angebot: alle Produkte mit festem Preis im Netzgebiet laut Tarifkalkulator (Haushalt, 3.500 kWh;
-        bei der Einspeisung die höchste bzw. durchschnittliche Vergütung). Je günstiger der Vergleichstarif, desto kleiner die Ersparnis.
+        {marktEC ? (
+          <>
+            Durchschnitt und günstigstes Angebot: eigene Berechnung aus allen im E-Control Tarifkalkulator berechenbaren Produkten im
+            Netzgebiet (Abfrage für einen Haushalt mit 3.500 kWh im Jahr; ohne Produkte, deren Preis sich nicht berechnen lässt, etwa
+            an den Börsenpreis gebundene). Bei der Einspeisung die höchste bzw. durchschnittliche Vergütung.{" "}
+          </>
+        ) : (
+          <>Durchschnitt und günstigstes Angebot: Werte, die die Energiegemeinschaft eingetragen hat. </>
+        )}
+        Je günstiger der Vergleichstarif, desto kleiner die Ersparnis.
       </p>
     </section>
   );
@@ -247,7 +294,7 @@ export default function KostenvergleichAnsicht({
             </p>
           )}
 
-          <SpanneAnzeige varianten={data.varianten ?? []} spanne={data.spanne} erzeuger={data.erzeuger} verbraucher={data.verbraucher} />
+          <SpanneAnzeige varianten={data.varianten ?? []} spanne={data.spanne} erzeuger={data.erzeuger} verbraucher={data.verbraucher} quellen={data.quellen} />
 
           <section>
             <h3 className="mb-2 text-base font-semibold text-slate-900">Je Monat</h3>
@@ -318,7 +365,14 @@ export default function KostenvergleichAnsicht({
               {data.regeln.foerderbeitrag_befreit && ", kein Erneuerbaren-Förderbeitrag"}
             </div>
             {data.lieferant.quelle === "richtwert" && (
-              <div className="text-xs text-slate-500">Richtwert: Produkt des örtlichen Landesversorgers. Ihr Vertrag kann abweichen – tragen Sie ihn ein, dann wird der Vergleich genau.</div>
+              <div className="text-xs text-slate-500">
+                {data.richtwert_anderes_netz
+                  ? "Richtwert: Strompreis aus einer anderen Region der Gemeinschaft, weil für Ihre Region keiner hinterlegt ist."
+                  : nurEControl(data.quellen?.lieferant)
+                    ? "Richtwert: ein Produkt der Marke des örtlichen Landesversorgers laut E-Control Tarifkalkulator, von der Energiegemeinschaft ausgewählt (vorgeschlagen wird das günstigste berechenbare Produkt dieser Marke)."
+                    : "Richtwert: von der Energiegemeinschaft eingetragener Strompreis."}
+                {" "}Ihr Vertrag kann abweichen – tragen Sie ihn ein, dann wird der Vergleich genau.
+              </div>
             )}
           </div>
           <button onClick={() => setFormOffen(!formOffen)} className="rounded border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-100">
@@ -347,16 +401,7 @@ export default function KostenvergleichAnsicht({
           Energiegemeinschaft verrechnen <em>sollten</em>; die EEG-Beträge stammen aus der Abrechnung der Gemeinschaft. Für Störungen dieser
           Anzeige und für Abweichungen von Ihren tatsächlichen Rechnungen wird keine Haftung übernommen.
         </p>
-        {data.datenquelle_econtrol && (
-          <>
-            <p>
-              <a href="https://www.e-control.at/tarifkalkulator" target="_blank" rel="noopener noreferrer" className="font-medium text-slate-700 underline">
-                Datenquelle: E-Control Tarifkalkulator
-              </a>
-            </p>
-            <p>{ECONTROL_HAFTUNG}</p>
-          </>
-        )}
+        <QuellenAngaben quellen={data.quellen} econtrol={data.datenquelle_econtrol} erzeuger={data.erzeuger} verbraucher={data.verbraucher} wir={verwaltung} />
       </footer>
     </div>
   );

@@ -1,6 +1,6 @@
 package handler
 
-// Kostenvergleich mit und ohne EEG (Migration 20261201120000, Rechenkern in
+// Kostenvergleich mit und ohne EEG (Migrationen 20261211150000 und 20261211160000, Rechenkern in
 // internal/kostenvergleich). Je Mitglied und Monat: was Lieferant, Netzbetreiber und
 // EEG verrechnen sollten, was es ohne EEG gekostet hätte, und für Erzeuger der Erlös
 // mit und ohne EEG.
@@ -130,6 +130,8 @@ type kvAntwort struct {
 	// RichtwertAnderesNetz: Für den Netzbereich des Mitglieds gibt es keine Lieferantenwerte;
 	// gerechnet ist mit denen eines anderen Netzbereichs der EEG (Ersatzwert).
 	RichtwertAnderesNetz bool `json:"richtwert_anderes_netz"`
+	// Quellen: woher die Werte jedes Bausteins stammen (Anzeige der Quellenangaben).
+	Quellen kvQuellen `json:"quellen"`
 	// LieferantAnderesNetz: Marktvarianten (Landesversorger, Durchschnitt, günstigstes
 	// Angebot) mindestens eines Monats aus einem anderen Netzbereich.
 	LieferantAnderesNetz bool `json:"lieferant_anderes_netz"`
@@ -141,6 +143,58 @@ type kvAntwort struct {
 	// portalHinweise: dieselben Hinweise in Worten für Mitglieder (ohne Verwaltungsschritte);
 	// der Portal-Endpunkt gibt sie statt Hinweise aus.
 	portalHinweise []string
+}
+
+// kvHerkunft: Herkunft der Werte eines Bausteins. art: econtrol (Tarifkalkulator) |
+// manuell (von der EEG eingetragen) | mitglied (Vertrag des Mitglieds) | datenquelle
+// (netzentgelte-at, Stand = Version der Datenquelle).
+type kvHerkunft struct {
+	Art          string     `json:"art"`
+	AbgerufenAm  *time.Time `json:"abgerufen_am,omitempty"`
+	Stand        string     `json:"stand,omitempty"`
+	Testumgebung bool       `json:"testumgebung,omitempty"`
+}
+
+// kvQuellen je Baustein; Markt = Durchschnitt und günstigstes Angebot (Varianten).
+type kvQuellen struct {
+	Lieferant   []kvHerkunft `json:"lieferant"`
+	Einspeisung []kvHerkunft `json:"einspeisung"`
+	Markt       []kvHerkunft `json:"markt"`
+	Netz        []kvHerkunft `json:"netz"`
+}
+
+func neueQuellen() kvQuellen {
+	return kvQuellen{Lieferant: []kvHerkunft{}, Einspeisung: []kvHerkunft{}, Markt: []kvHerkunft{}, Netz: []kvHerkunft{}}
+}
+
+// kvMerke fügt eine Herkunft ohne Doppelte hinzu (Tag des Abrufs genügt).
+func kvMerke(l *[]kvHerkunft, h kvHerkunft) {
+	for _, x := range *l {
+		if x.Art == h.Art && x.Stand == h.Stand && x.Testumgebung == h.Testumgebung &&
+			(x.AbgerufenAm == nil) == (h.AbgerufenAm == nil) && (x.AbgerufenAm == nil || x.AbgerufenAm.Format("2006-01-02") == h.AbgerufenAm.Format("2006-01-02")) {
+			return
+		}
+	}
+	*l = append(*l, h)
+}
+
+// zeilenHerkunft: Herkunft der Lieferanten- bzw. Marktwerte einer Zeile.
+func zeilenHerkunft(z *repository.KVTarifZeile) kvHerkunft {
+	if z.Quelle == "econtrol" {
+		return kvHerkunft{Art: "econtrol", AbgerufenAm: z.AbgerufenAm, Testumgebung: z.Testumgebung}
+	}
+	return kvHerkunft{Art: "manuell"}
+}
+
+// netzHerkunft: Herkunft der Netzwerte einer Zeile (Datenquelle oder von Hand).
+func netzHerkunft(z *repository.KVTarifZeile) kvHerkunft {
+	if v, ok := strings.CutPrefix(z.NetzQuelle, "netzentgelte-at"); ok {
+		return kvHerkunft{Art: "datenquelle", Stand: strings.TrimSpace(v)}
+	}
+	if z.NetzQuelle == "" && z.Quelle == "netzentgelte" {
+		return kvHerkunft{Art: "datenquelle"}
+	}
+	return kvHerkunft{Art: "manuell"}
 }
 
 // hinweis fügt einen Hinweis für die Verwaltung und seine Fassung für das Portal hinzu.
@@ -197,15 +251,33 @@ var kvVariantenDefs = []struct {
 	}},
 }
 
-// kvVariantenAnderesNetz beschriftet die Marktvarianten als Ersatzwerte, wenn sie aus der
-// Lieferantenzeile eines anderen Netzbereichs stammen.
-func kvVariantenAnderesNetz(v []kvVariante) {
+// kvVariantenBeschriften: Die Varianten heißen nur dann „Örtlicher Landesversorger“ bzw.
+// tragen den Zusatz „laut Tarifkalkulator“, wenn ihre Werte aus dem E-Control-
+// Tarifkalkulator für den eigenen Netzbereich stammen. Von Hand eingetragene Werte heißen
+// „Richtwert der EEG“, Werte eines anderen Netzbereichs „Ersatzwert“.
+func kvVariantenBeschriften(v []kvVariante, markt []kvHerkunft, anderesNetz bool) {
+	nurEControl := len(markt) > 0
+	for _, h := range markt {
+		nurEControl = nurEControl && h.Art == "econtrol"
+	}
 	for i := range v {
 		switch v[i].Key {
 		case "landesversorger":
-			v[i].Label = "Landesversorger eines anderen Netzbereichs (Ersatzwert)"
+			if !nurEControl {
+				v[i].Label = "Richtwert der EEG (Lieferant laut Eingabe der Verwaltung)"
+			}
 		case "durchschnitt", "guenstigster":
-			v[i].Label += " – anderer Netzbereich (Ersatzwert)"
+			if !nurEControl {
+				v[i].Label += " (laut Eingabe der Verwaltung)"
+			}
+		default:
+			continue
+		}
+		if anderesNetz {
+			if v[i].Key == "landesversorger" && nurEControl {
+				v[i].Label = "Landesversorger eines anderen Netzbereichs"
+			}
+			v[i].Label += " – Ersatzwert aus einem anderen Netzbereich"
 		}
 	}
 }
@@ -356,7 +428,8 @@ var errKVMemberFremd = errors.New("member not in eeg")
 // rechne baut den Vergleich eines Mitglieds für ein Kalenderjahr.
 func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, memberID uuid.UUID, jahr int, vs *kvVorschauCache) (kvAntwort, error) {
 	loc := viennaLoc
-	resp := kvAntwort{Jahr: jahr, Monate: []kvMonat{}, Tarife: []kvTarifInfo{}, Hinweise: []string{}, Netzbetreiber: []string{}, Varianten: []kvVariante{}}
+	resp := kvAntwort{Jahr: jahr, Monate: []kvMonat{}, Tarife: []kvTarifInfo{}, Hinweise: []string{}, Netzbetreiber: []string{}, Varianten: []kvVariante{},
+		Quellen: neueQuellen()}
 
 	member, err := h.memberRepo.GetByID(ctx, memberID)
 	if err != nil || member == nil || member.EegID != eeg.ID {
@@ -443,7 +516,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	elUnklar, elNurEinSatz := false, false
 
 	richtwertFehlt, einspeiseFehlt, netzFehlt, ermOffen := false, false, false, false
-	liefAnderesNetz := false // Marktwerte bzw. Richtwert aus einem anderen Netzbereich
+	liefAnderesNetz := false                 // Marktwerte bzw. Richtwert aus einem anderen Netzbereich
 	var letzteRegeln *kostenvergleich.Regeln // Regeln des neuesten gerechneten Monats (Anzeige)
 	ermaessigungen := []float64{}            // je Monat verwendete Ermäßigung, ohne Doppelte
 	varSumme := map[string]kostenvergleich.Ergebnis{}
@@ -550,6 +623,25 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		elAbgabeFuerMitglied(&t, haushalt)
 		km.Ergebnis = kostenvergleich.Runde(kostenvergleich.Rechne(mg, t, regeln, eegBetr))
 		km.Gerechnet = true
+		// Quellenangaben je Baustein
+		kvMerke(&resp.Quellen.Netz, netzHerkunft(tz))
+		if mg.VerbrauchKwh > 0 {
+			if vertrag.LieferantCtKwh != nil {
+				kvMerke(&resp.Quellen.Lieferant, kvHerkunft{Art: "mitglied"})
+			} else if lief != nil {
+				kvMerke(&resp.Quellen.Lieferant, zeilenHerkunft(lief))
+			}
+		}
+		if mg.ErzeugungKwh > 0 {
+			if vertrag.EinspeiseCtKwh != nil {
+				kvMerke(&resp.Quellen.Einspeisung, kvHerkunft{Art: "mitglied"})
+			} else if lief != nil {
+				kvMerke(&resp.Quellen.Einspeisung, zeilenHerkunft(lief))
+			}
+		}
+		if lief != nil && (lief.Tarif.MarktAvgCtKwh > 0 || lief.Tarif.MarktMinCtKwh > 0 || lief.Tarif.MarktEinspAvgCtKwh > 0) {
+			kvMerke(&resp.Quellen.Markt, zeilenHerkunft(lief))
+		}
 		if liefFremd(lief, mnetz) {
 			liefAnderesNetz = true
 			resp.RichtwertAnderesNetz = resp.RichtwertAnderesNetz || fremdLief
@@ -582,17 +674,20 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 			}
 			resp.Tarife = append(resp.Tarife, kvTarifInfo{ID: z.ID, Quelle: z.Quelle, GueltigAb: z.GueltigAb,
 				Netzbetreiber: z.Netzbetreiber, Netzbereich: z.Netzbereich, Netzebene: z.Netzebene, AbgerufenAm: z.AbgerufenAm, Tarif: z.Tarif})
-			if z.Quelle == "econtrol" {
-				resp.DatenquelleEControl = true
-			}
+
 		}
 	}
 	resp.Summe = kostenvergleich.Runde(resp.Summe)
 	resp.HatDaten = len(resp.Monate) > 0
 	resp.Varianten, resp.Spanne = kvVariantenAntwort(resp.Summe, vertrag.LieferantCtKwh != nil || vertrag.EinspeiseCtKwh != nil, varSumme, varFehlt, !netzFehlt && !richtwertFehlt && !einspeiseFehlt)
 	resp.LieferantAnderesNetz = liefAnderesNetz
+	for _, l := range [][]kvHerkunft{resp.Quellen.Lieferant, resp.Quellen.Einspeisung, resp.Quellen.Markt} {
+		for _, x := range l {
+			resp.DatenquelleEControl = resp.DatenquelleEControl || x.Art == "econtrol"
+		}
+	}
+	kvVariantenBeschriften(resp.Varianten, resp.Quellen.Markt, liefAnderesNetz)
 	if liefAnderesNetz {
-		kvVariantenAnderesNetz(resp.Varianten)
 		resp.hinweis("Für den Netzbereich dieses Mitglieds sind keine Lieferantenwerte hinterlegt. "+
 			"Landesversorger, Durchschnitt und günstigstes Angebot stammen aus einem anderen Netzbereich der EEG (Ersatzwert). "+
 			"Lieferantenwerte für den eigenen Netzbereich abrufen oder eintragen (Einstellungen › Kostenvergleich › Lieferant und Einspeisung).",
@@ -792,12 +887,49 @@ type kvEinstellungenAntwort struct {
 	ShareType     string                     `json:"share_type"`
 	Tarife        []repository.KVTarifZeile  `json:"tarife"`
 	EControl      kvEControlStatus           `json:"econtrol"`
+	// PortalSperre: Grund, warum der Portal-Tab nicht eingeschaltet werden kann ("" = keiner).
+	PortalSperre string `json:"portal_sperre"`
+}
+
+// portalSperre: Der Portal-Tab bleibt gesperrt, solange die EEG Lieferantenwerte aus dem
+// E-Control-Tarifkalkulator verwendet und diese aus der Testumgebung stammen oder die
+// Organisation nur einen Zugang zur Testumgebung hat. Die Testumgebung ist laut
+// Nutzungsbedingungen nur zum Entwickeln und Testen da; ihre Daten sind nicht zugesagt
+// aktuell. Ohne E-Control-Werte (alles von Hand) gibt es keine Sperre.
+func (h *KostenvergleichHandler) portalSperre(ctx context.Context, eeg *domain.EEG) (string, error) {
+	tarife, err := h.repo.ListTarife(ctx, eeg.ID)
+	if err != nil {
+		return "", err
+	}
+	econtrolWerte := false
+	for _, z := range tarife {
+		if z.Quelle != "econtrol" || !hatLieferant(z) {
+			continue
+		}
+		econtrolWerte = true
+		if z.Testumgebung {
+			return "Gespeicherte Lieferantenwerte (gültig ab " + z.GueltigAb + ") stammen aus der Testumgebung des E-Control-Tarifkalkulators. " +
+				"Erst mit dem Produktivzugang neu abrufen oder die Zeile löschen, dann lässt sich der Portal-Tab einschalten.", nil
+		}
+	}
+	if !econtrolWerte {
+		return "", nil
+	}
+	info, err := h.zugangInfo(ctx, eeg.OrganizationID)
+	if err != nil {
+		return "", err
+	}
+	if info.Umgebung == "test" {
+		return "Der E-Control-Zugang der Organisation ist nur für die Testumgebung eingerichtet. " +
+			"Der Portal-Tab lässt sich erst mit dem Produktivzugang einschalten.", nil
+	}
+	return "", nil
 }
 
 type kvEControlStatus struct {
 	Konfiguriert bool                      `json:"konfiguriert"`
 	Testumgebung bool                      `json:"testumgebung"`
-	Quelle       string                    `json:"quelle"` // "einstellungen" | "server" | ""
+	Quelle       string                    `json:"quelle"` // "einstellungen" (Zugang der Organisation) | "" (keiner)
 	Abrufe       []repository.KVAbrufMonat `json:"abrufe"`
 }
 
@@ -820,8 +952,12 @@ func (h *KostenvergleichHandler) einstellungenAntwort(ctx context.Context, eeg *
 	if a, err := h.repo.EControlAbrufe(ctx, eeg.OrganizationID); err == nil {
 		st.Abrufe = a
 	}
+	sperre, err := h.portalSperre(ctx, eeg)
+	if err != nil {
+		return kvEinstellungenAntwort{}, err
+	}
 	return kvEinstellungenAntwort{Einstellungen: e, Abgeleitet: kostenvergleich.StandardRegeln(eeg.GemeinschaftTyp, share),
-		Wirksam: wirksam, Gemeinschaft: eeg.GemeinschaftTyp, ShareType: share, Tarife: tarife, EControl: st}, nil
+		Wirksam: wirksam, Gemeinschaft: eeg.GemeinschaftTyp, ShareType: share, Tarife: tarife, EControl: st, PortalSperre: sperre}, nil
 }
 
 // GetEinstellungen: GET /eegs/{eegID}/kostenvergleich/einstellungen
@@ -852,6 +988,22 @@ func (h *KostenvergleichHandler) PutEinstellungen(w http.ResponseWriter, r *http
 	if p := body.NetzReduktionPct; p != nil && (*p < 0 || *p > 100 || math.IsNaN(*p)) {
 		jsonError(w, "netz_reduktion_pct muss zwischen 0 und 100 liegen", http.StatusBadRequest)
 		return
+	}
+	cur, err := h.repo.GetEinstellungen(r.Context(), eeg.ID)
+	if err != nil {
+		jsonError(w, "query error", http.StatusInternalServerError)
+		return
+	}
+	if body.PortalEnabled && !cur.PortalEnabled { // nur beim Einschalten prüfen; die Anzeige im Portal prüft immer
+		sperre, err := h.portalSperre(r.Context(), eeg)
+		if err != nil {
+			jsonError(w, "query error", http.StatusInternalServerError)
+			return
+		}
+		if sperre != "" {
+			jsonError(w, sperre, http.StatusConflict)
+			return
+		}
 	}
 	if err := h.repo.SetEinstellungen(r.Context(), eeg.ID, body); err != nil {
 		jsonError(w, "failed to save", http.StatusInternalServerError)
@@ -912,6 +1064,14 @@ func teilZeile(alt *repository.KVTarifZeile, neu repository.KVTarifZeile, nur st
 		t.MarktMinCtKwh, t.MarktMinGrundEur, t.MarktAvgCtKwh, t.MarktAvgGrundEur = n.MarktMinCtKwh, n.MarktMinGrundEur, n.MarktAvgCtKwh, n.MarktAvgGrundEur
 		t.MarktEinspMaxCtKwh, t.MarktEinspAvgCtKwh = n.MarktEinspMaxCtKwh, n.MarktEinspAvgCtKwh
 		z.LieferantName, z.ProduktName = neu.LieferantName, neu.ProduktName
+		if alt != nil && alt.Quelle == "econtrol" {
+			// Lieferantenwerte jetzt von Hand: die Zeile ist keine E-Control-Zeile mehr (Quellenangabe);
+			// die Herkunft ihrer Netzwerte bleibt in netz_quelle erhalten.
+			z.Quelle = "manuell"
+			if z.NetzQuelle == "" {
+				z.NetzQuelle = kvNetzQuelleEControl
+			}
+		}
 	case "netz":
 		t.NetzArbeitCtKwh, t.NetzVerlustCtKwh, t.NetzFixEurJahr = n.NetzArbeitCtKwh, n.NetzVerlustCtKwh, n.NetzFixEurJahr
 		t.ElAbgabeCtKwh, t.FoerderbeitragCtKwh, t.FoerderpauschaleEur = n.ElAbgabeCtKwh, n.FoerderbeitragCtKwh, n.FoerderpauschaleEur
@@ -1072,6 +1232,12 @@ func (h *KostenvergleichHandler) portalEEG(w http.ResponseWriter, r *http.Reques
 		jsonError(w, "not found", http.StatusNotFound)
 		return uuid.Nil, nil, false
 	}
+	// Auch wenn der Tab eingeschaltet ist: nachträglich gespeicherte Werte aus der
+	// Testumgebung sperren ihn wieder.
+	if sperre, err := h.portalSperre(r.Context(), eeg); err != nil || sperre != "" {
+		jsonError(w, "not found", http.StatusNotFound)
+		return uuid.Nil, nil, false
+	}
 	return memberID, eeg, true
 }
 
@@ -1088,7 +1254,15 @@ func (h *KostenvergleichHandler) PortalSettings(w http.ResponseWriter, r *http.R
 		jsonError(w, "query error", http.StatusInternalServerError)
 		return
 	}
-	writeKV(w, map[string]bool{"enabled": e.PortalEnabled})
+	enabled := e.PortalEnabled
+	if enabled {
+		if eeg, err := h.eegRepo.GetByIDInternal(r.Context(), eegID); err != nil || eeg == nil {
+			enabled = false
+		} else if sperre, err := h.portalSperre(r.Context(), eeg); err != nil || sperre != "" {
+			enabled = false
+		}
+	}
+	writeKV(w, map[string]bool{"enabled": enabled})
 }
 
 // PortalGet: GET /api/v1/public/portal/kostenvergleich?jahr=

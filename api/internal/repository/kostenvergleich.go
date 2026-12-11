@@ -44,10 +44,12 @@ type KVTarifZeile struct {
 	// (nil = Regel aus den Einstellungen bzw. aus dem Gemeinschaftstyp).
 	NetzReduktionPct *float64 `json:"netz_reduktion_pct"`
 	// NetzQuelle: Herkunft der Netzwerte, z. B. „netzentgelte-at 1a2b3c, Entwurf“ ('' = wie quelle).
-	NetzQuelle  string          `json:"netz_quelle"`
-	AbgerufenAm *time.Time      `json:"abgerufen_am,omitempty"`
-	Rohdaten    json.RawMessage `json:"-"`
-	UpdatedAt   time.Time       `json:"updated_at"`
+	NetzQuelle  string     `json:"netz_quelle"`
+	AbgerufenAm *time.Time `json:"abgerufen_am,omitempty"`
+	// Testumgebung: Werte aus der Testumgebung des E-Control-Tarifkalkulators (laut Rohdaten).
+	Testumgebung bool            `json:"testumgebung"`
+	Rohdaten     json.RawMessage `json:"-"`
+	UpdatedAt    time.Time       `json:"updated_at"`
 }
 
 const kvTarifCols = `id, eeg_id, netzbetreiber, to_char(gueltig_ab, 'YYYY-MM-DD'), quelle, plz, lieferant_name, produkt_name,
@@ -55,7 +57,7 @@ const kvTarifCols = `id, eeg_id, netzbetreiber, to_char(gueltig_ab, 'YYYY-MM-DD'
 	elektrizitaetsabgabe_ct_kwh, foerderbeitrag_ct_kwh, foerderpauschale_eur_jahr, sonstige_abgaben_pct, ust_pct,
 	einspeise_ct_kwh, weitere_abgaben_ct_kwh, weitere_abgaben_eur_jahr, markt_min_ct_kwh, markt_min_grund_eur_jahr,
 	markt_avg_ct_kwh, markt_avg_grund_eur_jahr, markt_einspeise_max_ct_kwh, markt_einspeise_avg_ct_kwh, abgerufen_am, updated_at, netz_reduktion_pct, netz_quelle, netzbereich, netzebene, tarifart,
-	elektrizitaetsabgabe_nicht_haushalt_ct_kwh`
+	elektrizitaetsabgabe_nicht_haushalt_ct_kwh, COALESCE(quelle = 'econtrol' AND rohdaten->>'testumgebung' = 'true', false)`
 
 func scanKVTarif(row pgx.Row) (KVTarifZeile, error) {
 	var z KVTarifZeile
@@ -65,7 +67,7 @@ func scanKVTarif(row pgx.Row) (KVTarifZeile, error) {
 		&t.ElAbgabeCtKwh, &t.FoerderbeitragCtKwh, &t.FoerderpauschaleEur, &t.SonstigeAbgabenPct, &t.UStPct,
 		&t.EinspeiseCtKwh, &t.WeitereCtKwh, &t.WeitereEurJahr, &t.MarktMinCtKwh, &t.MarktMinGrundEur,
 		&t.MarktAvgCtKwh, &t.MarktAvgGrundEur, &t.MarktEinspMaxCtKwh, &t.MarktEinspAvgCtKwh, &z.AbgerufenAm, &z.UpdatedAt, &z.NetzReduktionPct, &z.NetzQuelle, &z.Netzbereich, &z.Netzebene, &z.Tarifart,
-		&t.ElAbgabeNichtHaushaltCtKwh)
+		&t.ElAbgabeNichtHaushaltCtKwh, &z.Testumgebung)
 	return z, err
 }
 

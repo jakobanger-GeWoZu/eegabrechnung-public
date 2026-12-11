@@ -16,6 +16,7 @@ interface Einstellungen {
   abgeleitet: KVRegeln; wirksam: KVRegeln; gemeinschaft_typ: string; share_type: string;
   tarife: TarifZeile[];
   econtrol: { konfiguriert: boolean; testumgebung: boolean; quelle: string; abrufe: { monat: string; anzahl: number }[] };
+  portal_sperre?: string;
 }
 interface Produkt { id: number; name: string; marke: string; ct_kwh: number; grund_eur_jahr: number; brutto_jahr_eur: number }
 interface Vorschau {
@@ -287,7 +288,10 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
   const liefKuenftig = liefZeilen.filter((z) => z.gueltig_ab > heute).map((z) => z.gueltig_ab).sort()[0];
   const ecOk = d.econtrol.konfiguriert;
   const schritte = [
-    { ok: netzOk, text: "Netzentgelte und Abgaben übernehmen", reiter: "netz" as Reiter },
+    { ok: netzOk, reiter: "netz" as Reiter,
+      text: (nk?.unbekannte_netzbetreiber.length ?? 0) > 0
+        ? `Netzbetreiber ${nk!.unbekannte_netzbetreiber.map((u) => u.kennung).join(", ")} einem Netzbereich zuordnen (die Datenquelle kennt ${nk!.unbekannte_netzbetreiber.length === 1 ? "ihn" : "sie"} nicht, die Zählpunkte haben sonst keine Netztarife), dann Netzentgelte und Abgaben übernehmen`
+        : "Netzentgelte und Abgaben übernehmen" },
     { ok: ecOk || !!liefJetzt, text: "E-Control-Zugang eintragen", reiter: "lieferant" as Reiter },
     { ok: !!liefJetzt && !!einspJetzt, text: "Lieferant und Einspeisung übernehmen", reiter: "lieferant" as Reiter },
   ];
@@ -367,12 +371,18 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
           <section className={card}>
             <h2 className="text-base font-semibold text-slate-900">Mitgliederportal</h2>
             <label className="mt-3 flex items-start gap-2 text-sm text-slate-800">
-              <input type="checkbox" checked={portal} onChange={(e) => setPortal(e.target.checked)} disabled={!isAdmin} className="mt-1" />
+              <input type="checkbox" checked={portal} onChange={(e) => setPortal(e.target.checked)}
+                disabled={!isAdmin || (!!d.portal_sperre && !portal)} className="mt-1" />
               <span>
                 Tab „Kosten“ im Mitgliederportal anzeigen
                 <span className="block text-xs text-amber-700">Erst einschalten, wenn E-Control die Darstellung abgenommen hat (Nutzungsbedingungen 3.1.6), sofern Werte aus dem Tarifkalkulator verwendet werden.</span>
               </span>
             </label>
+            {d.portal_sperre && (
+              <p className="mt-2 rounded bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                Gesperrt: {d.portal_sperre}{d.einstellungen.portal_enabled && " Der Tab ist eingeschaltet, wird Mitgliedern aber nicht angezeigt, solange die Sperre gilt."}
+              </p>
+            )}
             {isAdmin && portal !== d.einstellungen.portal_enabled && (
               <button onClick={portalSpeichern} className="mt-3 rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700">Speichern</button>
             )}

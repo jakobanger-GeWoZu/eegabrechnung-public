@@ -32,3 +32,13 @@ func TestTeilZeile(t *testing.T) {
 		t.Fatalf("neue Zeile falsch: %+v", z)
 	}
 }
+
+// Lieferantenwerte von Hand in einer E-Control-Zeile: Zeile gilt danach als „von Hand“
+// (Quellenangabe), die Netzwerte bleiben als E-Control-Kontrollwerte erkennbar.
+func TestTeilZeileEControlWirdManuell(t *testing.T) {
+	alt := &repository.KVTarifZeile{Quelle: "econtrol", Tarif: kostenvergleich.Tarif{NetzArbeitCtKwh: 9, LieferantCtKwh: 16}}
+	z := teilZeile(alt, repository.KVTarifZeile{Quelle: "manuell", Tarif: kostenvergleich.Tarif{LieferantCtKwh: 14}}, "lieferant")
+	if z.Quelle != "manuell" || z.NetzQuelle != kvNetzQuelleEControl || netzAutoritativ(z) {
+		t.Fatalf("E-Control-Zeile nach Handeingabe: %+v", z)
+	}
+}

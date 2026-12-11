@@ -199,4 +199,31 @@ func TestKostenvergleichZugriff(t *testing.T) {
 	if info.Konfiguriert || info.Quelle != "" {
 		t.Errorf("nach delete: %+v", info)
 	}
+
+	// Portal-Tab: gesperrt, solange E-Control-Werte aus der Testumgebung gespeichert sind
+	// oder der Zugang nur die Testumgebung kennt.
+	ein := `{"portal_enabled":true}`
+	if rec := asAdmin("PUT", e(eegA)+"/einstellungen", ein); rec.Code != 200 {
+		t.Fatalf("portal ohne E-Control-Werte: %d %s", rec.Code, rec.Body.String())
+	}
+	exec(`UPDATE eegs SET kostenvergleich_portal_enabled = false WHERE id = $1`, eegA)
+	exec(`INSERT INTO kostenvergleich_tarife (eeg_id, gueltig_ab, quelle, lieferant_ct_kwh, rohdaten) VALUES ($1, '2026-01-01', 'econtrol', 16, '{"testumgebung": true}')`, eegA)
+	if rec := asAdmin("PUT", e(eegA)+"/einstellungen", ein); rec.Code != 409 || !strings.Contains(rec.Body.String(), "Testumgebung") {
+		t.Errorf("portal mit Testwerten: %d %s", rec.Code, rec.Body.String())
+	}
+	var ea kvEinstellungenAntwort
+	_ = json.Unmarshal(asAdmin("GET", e(eegA)+"/einstellungen", "").Body.Bytes(), &ea)
+	if ea.PortalSperre == "" {
+		t.Error("Sperre fehlt in der Antwort")
+	}
+	// Produktivwerte, aber Zugang nur Testumgebung: weiter gesperrt.
+	exec(`UPDATE kostenvergleich_tarife SET rohdaten = '{"testumgebung": false}' WHERE eeg_id = $1`, eegA)
+	asAdmin("PUT", e(eegA)+"/econtrol-zugang", `{"umgebung":"test","benutzer":"x","passwort":"y"}`)
+	if rec := asAdmin("PUT", e(eegA)+"/einstellungen", ein); rec.Code != 409 {
+		t.Errorf("portal mit Testzugang: %d %s", rec.Code, rec.Body.String())
+	}
+	asAdmin("PUT", e(eegA)+"/econtrol-zugang", `{"umgebung":"produktiv","benutzer":"x","passwort":"y"}`)
+	if rec := asAdmin("PUT", e(eegA)+"/einstellungen", ein); rec.Code != 200 {
+		t.Errorf("portal mit Produktivzugang und -werten: %d %s", rec.Code, rec.Body.String())
+	}
 }

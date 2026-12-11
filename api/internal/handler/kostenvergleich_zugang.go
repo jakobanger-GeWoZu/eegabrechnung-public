@@ -166,7 +166,8 @@ func (h *KostenvergleichHandler) PutEControlZugang(w http.ResponseWriter, r *htt
 }
 
 // DeleteEControlZugang: DELETE /eegs/{eegID}/kostenvergleich/econtrol-zugang (nur Admins).
-// Danach gilt wieder der Zugang am Server (falls gesetzt).
+// Danach ist kein Zugang eingerichtet; Lieferantenwerte gibt es dann nur von Hand. Einen
+// Zugang am Server für alle Organisationen gibt es bewusst nicht.
 func (h *KostenvergleichHandler) DeleteEControlZugang(w http.ResponseWriter, r *http.Request) {
 	_, eeg, ok := requireAdminEEGAccess(w, r, h.eegRepo)
 	if !ok {
