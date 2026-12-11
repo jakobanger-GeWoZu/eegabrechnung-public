@@ -1,6 +1,6 @@
 "use client";
 
-// Einstellungen › EDA › „EDA-Portal-Abruf“: Zugang zum EDA-Portal je Gemeinschaft.
+// Einstellungen › EDA-Portal (eigener Reiter): Zugang zum EDA-Portal je Gemeinschaft.
 // Eigene Abfragen, nicht Teil des großen Einstellungsformulars. Ohne EDA_PORTAL_ENABLED an
 // der API (404) wird nichts angezeigt. Das Passwort kommt nie zurück in den Browser.
 
@@ -220,7 +220,7 @@ export default function EdaPortalZugang({ eegId, istAdmin }: { eegId: string; is
           />
           <p className="text-xs text-slate-500 mt-1">
             Normalerweise leer lassen: Die Gemeinschaft wird über die RC-Nummer
-            {stand.rc_nummer ? ` ${stand.rc_nummer}` : " (Marktpartner-ID oben)"} gefunden. Nur nötig, wenn das Konto mehrere
+            {stand.rc_nummer ? ` ${stand.rc_nummer}` : " (Marktpartner-ID der Gemeinschaft)"} gefunden. Nur nötig, wenn das Konto mehrere
             Gemeinschaften sieht und die Suche nicht eindeutig ist.
           </p>
         </div>
