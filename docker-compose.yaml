@@ -72,6 +72,9 @@ services:
       APP_ANDROID_PACKAGES: "${APP_ANDROID_PACKAGES:-}"
       APP_INVOICE_URL_SIGNING_KEY: "${APP_INVOICE_URL_SIGNING_KEY:-}"
       APP_DISPLAY_NAME: "${APP_DISPLAY_NAME:-}"
+      # Kostenvergleich mit und ohne EEG (docs/17-kostenvergleich.md). Standard: aus.
+      KOSTENVERGLEICH_ENABLED: "${KOSTENVERGLEICH_ENABLED:-false}"
+      NETZENTGELTE_URL: "${NETZENTGELTE_URL:-}"
     volumes:
       - eegabrechnung_invoice_data:/data/invoices
       - eegabrechnung_document_data:/data/documents
