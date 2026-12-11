@@ -110,10 +110,10 @@ In einer Standard-Einzelinstallation gibt es nur eine Organisation. Für Mehrman
 | Methode | Pfad | Beschreibung | Auth |
 |---------|------|-------------|------|
 | `POST` | `/api/v1/auth/login` | E-Mail + Passwort → JWT | — |
-| `GET` | `/api/v1/users` | Alle Benutzer der Organisation auflisten | Bearer (admin) |
-| `POST` | `/api/v1/users` | Neuen Benutzer anlegen | Bearer (admin) |
-| `PUT` | `/api/v1/users/{id}` | Benutzer aktualisieren (Rolle, Passwort, Zuweisungen) | Bearer (admin) |
-| `DELETE` | `/api/v1/users/{id}` | Benutzer löschen | Bearer (admin) |
+| `GET` | `/api/v1/admin/users` | Alle Benutzer der Organisation auflisten | Bearer (admin) |
+| `POST` | `/api/v1/admin/users` | Neuen Benutzer anlegen | Bearer (admin) |
+| `PUT` | `/api/v1/admin/users/{id}` | Benutzer aktualisieren (Rolle, Passwort, Zuweisungen) | Bearer (admin) |
+| `DELETE` | `/api/v1/admin/users/{id}` | Benutzer löschen | Bearer (admin) |
 
 <div class="danger">
 Das Löschen eines Benutzers ist unwiderruflich. Alle EEG-Zuweisungen des Benutzers werden ebenfalls entfernt.

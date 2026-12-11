@@ -306,7 +306,7 @@ func (h *MemberPortalHandler) AppLoginEmail(w http.ResponseWriter, r *http.Reque
 		accepted()
 		return
 	}
-	mail := appLoginMail{eeg: eeg, to: c.Email, name: strings.TrimSpace(c.Name1 + " " + c.Name2), link: link, tokenHash: tokenHash}
+	mail := appLoginMail{eeg: eeg, to: c.Email, name: c.FullName(), link: link, tokenHash: tokenHash}
 	select {
 	case h.appLoginMails <- mail:
 	default:
@@ -354,7 +354,7 @@ Mit freundlichen Grüßen
 		"Content-Transfer-Encoding: 8bit\r\n" +
 		"\r\n" +
 		body)
-	cfg := invoice.SMTPConfig{Host: eeg.SMTPHost, From: eeg.SMTPFrom, Username: eeg.SMTPUser, Password: eeg.SMTPPassword}
+	cfg := invoice.SMTPConfigFromEEG(eeg)
 	if err := invoice.SendLogged(ctx, h.emailLogRepo, cfg, eeg.ID, "app_login_link", toEmail, subject, nil, nil, msg); err != nil {
 		slog.Error("app login email: failed to send, token removed", "error", err, "eeg_id", eeg.ID)
 		h.dropAppLoginToken(m.tokenHash)

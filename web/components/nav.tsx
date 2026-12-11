@@ -14,6 +14,7 @@ import {
 } from "@/lib/navigation";
 import { FUNKTIONEN_GEAENDERT, standAus, type FunktionenAntwort } from "@/lib/funktionen";
 import { useOffeneBeitritte, ZahlMarke } from "@/lib/offene-beitritte";
+import { sortItems } from "@/lib/sort";
 
 interface NavProps {
   session: Session;
@@ -227,7 +228,8 @@ export default function Nav({ session }: NavProps) {
     setLoadingEegs(true);
     fetch("/api/eegs", { headers: { Authorization: `Bearer ${clientSession.accessToken}` } })
       .then((r) => r.json())
-      .then((data) => setEegs(Array.isArray(data) ? data : []))
+      // Umschalter alphabetisch A–Z nach angezeigtem Namen
+      .then((data) => setEegs(Array.isArray(data) ? sortItems(data as EEG[], eegDisplayName, "asc") : []))
       .catch(() => {})
       .finally(() => setLoadingEegs(false));
   }, [currentEegId, clientSession?.accessToken]);

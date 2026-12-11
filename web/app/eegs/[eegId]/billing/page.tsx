@@ -29,11 +29,22 @@ import SepaReturnInvoiceActions from "@/components/sepa-return-invoice-actions";
 import Camt054Upload from "@/components/camt054-upload";
 import BillingCamt053Upload from "@/components/billing-camt053-upload";
 import { eegDisplayName } from "@/lib/eeg-display-name";
+import { parseSort, sortHref, sortItems, type SortDir } from "@/lib/sort";
+import { SortLink } from "@/components/sort-header";
 
 interface Props {
   params: Promise<{ eegId: string }>;
-  searchParams: Promise<{ success?: string; error?: string; show_cancelled?: string; sort?: string }>;
+  searchParams: Promise<{ success?: string; error?: string; show_cancelled?: string; sort?: string; isort?: string; idir?: string }>;
 }
+
+// Sortierung der Rechnungen innerhalb eines Laufs (eigene Parameter isort/idir,
+// „sort“ ordnet schon die Abrechnungsläufe).
+const INVOICE_SORT_KEYS = ["nr", "mitglied", "betrag", "typ", "status"] as const;
+type InvoiceSortKey = (typeof INVOICE_SORT_KEYS)[number];
+const INVOICE_SORT_PARAMS = { sort: "isort", dir: "idir" };
+const INVOICE_STATUS_LABELS: Record<string, string> = {
+  draft: "Entwurf", finalized: "Finalisiert", pending: "Ausstehend", sent: "Versendet", paid: "Bezahlt", cancelled: "Storniert",
+};
 
 function StatusBadge({ status }: { status: string }) {
   const statusMap: Record<string, { label: string; className: string }> = {
@@ -125,6 +136,9 @@ interface RunSectionProps {
   finalizeRunAction: (formData: FormData) => Promise<void>;
   deleteRunAction: (formData: FormData) => Promise<void>;
   cancelRunAction: (formData: FormData) => Promise<void>;
+  invoiceSort: { key: InvoiceSortKey; dir: SortDir };
+  memberSortNames: Record<string, string>;
+  pageParams: Record<string, string | undefined>;
 }
 
 function RunSection({
@@ -140,6 +154,9 @@ function RunSection({
   finalizeRunAction,
   deleteRunAction,
   cancelRunAction,
+  invoiceSort,
+  memberSortNames,
+  pageParams,
 }: RunSectionProps) {
   const total = invoices.reduce((s, i) => s + invoiceZahlBetrag(i), 0);
   const ausgetauschteEnergie = invoices.reduce((s, i) => s + (i.consumption_kwh ?? 0), 0);
@@ -149,6 +166,29 @@ function RunSection({
   const fmtKwh = (kwh: number) => kwh >= 1000
     ? `${(kwh / 1000).toLocaleString("de-AT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MWh`
     : `${kwh.toLocaleString("de-AT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kWh`;
+
+  const invoiceValue: Record<InvoiceSortKey, (i: Invoice) => string | number | undefined> = {
+    nr: (i) => (i.invoice_number ? String(i.invoice_number) : i.id),
+    mitglied: (i) => memberSortNames[i.member_id] || memberNames[i.member_id] || i.member_id,
+    betrag: (i) => invoiceZahlBetrag(i),
+    typ: (i) => (i.document_type === "credit_note" ? "Gutschrift" : "Rechnung"),
+    status: (i) => INVOICE_STATUS_LABELS[i.status?.toLowerCase()] ?? i.status,
+  };
+  const sortedInvoices = sortItems(
+    invoices,
+    invoiceValue[invoiceSort.key],
+    invoiceSort.dir,
+    (i) => memberSortNames[i.member_id] || memberNames[i.member_id],
+    invoiceValue.nr,
+  );
+  const invoiceHeader = (key: InvoiceSortKey, label: string) => (
+    <SortLink
+      href={sortHref(`/eegs/${eegId}/billing`, pageParams, key, invoiceSort, INVOICE_SORT_PARAMS)}
+      label={label}
+      active={invoiceSort.key === key}
+      dir={invoiceSort.dir}
+    />
+  );
 
   return (
     <details className="bg-white rounded-xl border border-slate-200 overflow-hidden" open>
@@ -252,16 +292,16 @@ function RunSection({
         <table className="w-full text-sm border-t border-slate-100 min-w-[600px]">
           <thead>
             <tr className="bg-slate-50 border-b border-slate-100">
-              <th className="text-left px-5 py-2.5 font-medium text-slate-500 text-xs">Nr.</th>
-              <th className="text-left px-5 py-2.5 font-medium text-slate-500 text-xs">Mitglied</th>
-              <th className="text-right px-5 py-2.5 font-medium text-slate-500 text-xs">Betrag</th>
-              <th className="text-left px-5 py-2.5 font-medium text-slate-500 text-xs">Typ</th>
-              <th className="text-left px-5 py-2.5 font-medium text-slate-500 text-xs">Status</th>
+              <th className="text-left px-5 py-2.5 font-medium text-slate-500 text-xs">{invoiceHeader("nr", "Nr.")}</th>
+              <th className="text-left px-5 py-2.5 font-medium text-slate-500 text-xs">{invoiceHeader("mitglied", "Mitglied")}</th>
+              <th className="text-right px-5 py-2.5 font-medium text-slate-500 text-xs">{invoiceHeader("betrag", "Betrag")}</th>
+              <th className="text-left px-5 py-2.5 font-medium text-slate-500 text-xs">{invoiceHeader("typ", "Typ")}</th>
+              <th className="text-left px-5 py-2.5 font-medium text-slate-500 text-xs">{invoiceHeader("status", "Status")}</th>
               <th className="text-right px-5 py-2.5 font-medium text-slate-500 text-xs">Aktionen</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-50">
-            {invoices.map((invoice) => (
+            {sortedInvoices.map((invoice) => (
               <tr key={invoice.id} className="hover:bg-slate-50 transition-colors">
                 <td className="px-5 py-3 text-slate-400 font-mono text-xs">
                   {invoice.invoice_number ? `#${invoice.invoice_number}` : invoice.id.slice(0, 8)}
@@ -375,7 +415,9 @@ export default async function BillingPage({ params, searchParams }: Props) {
   if (!session) redirect("/auth/signin");
 
   const { eegId } = await params;
-  const { show_cancelled, sort: sortParam, success: successParam, error: errorParam } = await searchParams;
+  const pageParams = await searchParams;
+  const { show_cancelled, sort: sortParam, success: successParam, error: errorParam } = pageParams;
+  const invoiceSort = parseSort(pageParams.isort, pageParams.idir, INVOICE_SORT_KEYS, "nr");
   const showCancelled = show_cancelled === "1";
   const sort = sortParam || "period_desc";
 
@@ -383,6 +425,7 @@ export default async function BillingPage({ params, searchParams }: Props) {
   let runs: BillingRun[] = [];
   let members: Member[] = [];
   let memberNames: Record<string, string> = {};
+  let memberSortNames: Record<string, string> = {};
   let error: string | null = null;
   let invoicesByRun: Record<string, Invoice[]> = {};
 
@@ -397,6 +440,10 @@ export default async function BillingPage({ params, searchParams }: Props) {
     members = membersResult;
     memberNames = Object.fromEntries(
       membersResult.map((m) => [m.id, [m.name1, m.name2].filter(Boolean).join(" ")])
+    );
+    // Sortierung nach Nachname, dann Vorname (ohne Nachname: Firmen-/Vereinsname)
+    memberSortNames = Object.fromEntries(
+      membersResult.map((m) => [m.id, m.name2?.trim() ? `${m.name2} ${m.name1 || ""}` : m.name1 || m.name])
     );
     // Fetch invoices for each run in parallel
     const runInvoices = await Promise.all(
@@ -664,6 +711,9 @@ export default async function BillingPage({ params, searchParams }: Props) {
                         finalizeRunAction={finalizeRunAction}
                         deleteRunAction={deleteRunAction}
                         cancelRunAction={cancelRunAction}
+                        invoiceSort={invoiceSort}
+                        memberSortNames={memberSortNames}
+                        pageParams={pageParams}
                       />
                     ))}
                   </div>

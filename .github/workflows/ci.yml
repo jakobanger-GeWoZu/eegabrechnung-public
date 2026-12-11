@@ -35,6 +35,9 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npx tsc --noEmit
+      # Voller Produktionsbuild: tsc allein fängt Bundler-Fehler (z. B. nicht auflösbare require()s
+      # in Abhängigkeiten) nicht ab.
+      - run: npm run build
 
   migrations:
     runs-on: ubuntu-latest

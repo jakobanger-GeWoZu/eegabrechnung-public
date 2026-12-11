@@ -1,6 +1,6 @@
 import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
-import { getEEG, listEDAMessages, listEDAProcesses, listEDAErrors, getEDAWorkerStatus, listMembers, listActiveNetzbetreiber, type EDAMessage, type EDAProcess, type EDAError, type EDAWorkerStatus, type ActiveNetzbetreiber } from "@/lib/api";
+import { getEEG, listEDAMessages, listEDAProcesses, listEDAErrors, getEDAWorkerStatus, getEdaTransport, listMembers, listActiveNetzbetreiber, type EDAMessage, type EDAProcess, type EDAError, type EDAWorkerStatus, type ActiveNetzbetreiber } from "@/lib/api";
 import { isOpenProcess } from "@/lib/eda-process-state";
 import Link from "next/link";
 import { EDAActionForms, PollNowButton } from "@/components/eda-action-forms";
@@ -76,10 +76,11 @@ export default async function EDAPage({ params, searchParams }: Props) {
   let workerStatus: EDAWorkerStatus | null = null;
   let members: Awaited<ReturnType<typeof listMembers>> = [];
   let activeNetzbetreiber: ActiveNetzbetreiber[] = [];
+  let edaTransport: "MAIL" | "PONTON" = "MAIL";
   let error: string | null = null;
 
   try {
-    const [eegResult, messageResult, processResult, errorResult, workerStatusResult, membersResult, netzbetreiberResult] = await Promise.all([
+    const [eegResult, messageResult, processResult, errorResult, workerStatusResult, membersResult, netzbetreiberResult, transportResult] = await Promise.all([
       getEEG(session.accessToken!, eegId),
       listEDAMessages(session.accessToken!, eegId, {
         limit: messagePageSize,
@@ -93,6 +94,7 @@ export default async function EDAPage({ params, searchParams }: Props) {
       getEDAWorkerStatus(session.accessToken!).catch(() => null),
       listMembers(session.accessToken!, eegId).catch(() => []),
       listActiveNetzbetreiber(session.accessToken!, eegId).catch(() => []),
+      getEdaTransport(session.accessToken!, eegId).catch(() => null),
     ]);
     eeg = eegResult;
     messages = messageResult.messages;
@@ -102,16 +104,26 @@ export default async function EDAPage({ params, searchParams }: Props) {
     workerStatus = workerStatusResult;
     members = membersResult;
     activeNetzbetreiber = netzbetreiberResult;
+    if (transportResult?.transport === "PONTON") edaTransport = "PONTON";
   } catch (err: unknown) {
     error = (err as { message?: string }).message || "Fehler beim Laden.";
   }
 
+  const isPonton = edaTransport === "PONTON";
+  // Über den PONTON X/P Messenger braucht die EEG keine eigenen IMAP-/SMTP-Zugangsdaten:
+  // der Messenger versendet und empfängt für alle EEGs (Marktpartner-ID genügt).
   const edaConfigured = !!(
     eeg?.eda_marktpartner_id &&
     (eeg?.eda_netzbetreiber_id || ["BEG", "P2P", "EVA"].includes(eeg?.gemeinschaft_typ ?? "")) &&
-    eeg?.eda_imap_host && eeg?.has_eda_imap_password &&
-    eeg?.eda_smtp_host && eeg?.has_eda_smtp_password
+    (isPonton || (
+      eeg?.eda_imap_host && eeg?.has_eda_imap_password &&
+      eeg?.eda_smtp_host && eeg?.has_eda_smtp_password
+    ))
   );
+  // Der Worker fragt Mailboxen und Messenger in einem Zyklus ab (Intervall 60 s); ein Fehler des
+  // Messengers landet in last_error. "Verbunden" = letzter Zyklus jünger als 5 min und ohne Fehler.
+  const lastPollAgeMs = workerStatus?.last_poll_at ? Date.now() - new Date(workerStatus.last_poll_at).getTime() : null;
+  const pontonConnected = isPonton && !workerStatus?.last_error && lastPollAgeMs !== null && lastPollAgeMs < 5 * 60 * 1000;
   const openCount = processes.filter(isOpenProcess).length;
 
   const tabHref = (key: string) => `/eegs/${eegId}/eda?tab=${key}`;
@@ -202,7 +214,7 @@ export default async function EDAPage({ params, searchParams }: Props) {
                 {edaConfigured ? (
                   <span className="inline-flex items-center gap-1.5 text-sm font-medium text-green-700">
                     <span className="w-2 h-2 rounded-full bg-green-500 inline-block" />
-                    Konfiguriert
+                    {isPonton ? "Konfiguriert (PONTON X/P)" : "Konfiguriert"}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-sm font-medium text-amber-700">
@@ -285,6 +297,21 @@ export default async function EDAPage({ params, searchParams }: Props) {
               <div>
                 <h2 className="text-base font-semibold text-slate-900">EDA Worker</h2>
                 <p className="text-xs text-slate-500 mt-0.5">Verbindungsstatus und letzter Poll-Zeitpunkt.</p>
+                {isPonton && (
+                  <p className="mt-2">
+                    {pontonConnected ? (
+                      <span className="inline-flex items-center gap-1.5 text-sm font-medium text-green-700">
+                        <span className="w-2 h-2 rounded-full bg-green-500 inline-block" />
+                        Mit dem PONTON X/P Messenger verbunden
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 text-sm font-medium text-amber-700">
+                        <span className="w-2 h-2 rounded-full bg-amber-400 inline-block" />
+                        {workerStatus?.last_error ? "Messenger-Verbindung gestört" : "Messenger-Verbindung unbekannt (kein aktueller Poll)"}
+                      </span>
+                    )}
+                  </p>
+                )}
               </div>
               {edaConfigured && (
                 <PollNowButton eegId={eegId} />
@@ -294,7 +321,9 @@ export default async function EDAPage({ params, searchParams }: Props) {
               <div className="bg-slate-50 rounded-lg p-4">
                 <p className="text-xs font-medium text-slate-500 mb-1">Transport</p>
                 <p className="text-sm font-mono text-slate-900">
-                  {workerStatus?.transport_mode || <span className="text-slate-400 font-sans">—</span>}
+                  {isPonton
+                    ? "PONTON X/P Messenger"
+                    : (workerStatus?.transport_mode || <span className="text-slate-400 font-sans">—</span>)}
                 </p>
               </div>
               <div className="bg-slate-50 rounded-lg p-4">

@@ -44,12 +44,10 @@ NEXTAUTH_SECRET=<openssl rand -base64 32>
 # ── Datenbank (Passwort ändern empfohlen) ─────────────────────────────────────
 POSTGRES_PASSWORD=<starkes-passwort>
 
-# ── E-Mail für Rechnungsversand ────────────────────────────────────────────────
-SMTP_HOST=<dein-smtp-server:587>
-SMTP_FROM=<rechnungen@deine-domain.at>
-SMTP_USER=<smtp-benutzer>
-SMTP_PASSWORD=<smtp-passwort>
-INVOICE_SEND_EMAIL=true          # auf true setzen wenn Rechnungen per Mail
+# ── E-Mail für Rechnungsversand ─────────────────────────────────────────────
+# Nicht mehr in der .env: Die Zugangsdaten für den Mailversand werden je EEG in den
+# EEG-Einstellungen hinterlegt (verschlüsselt in der Datenbank). SMTP_HOST, SMTP_FROM,
+# SMTP_USER, SMTP_PASSWORD und INVOICE_SEND_EMAIL werden nicht mehr ausgewertet.
 
 # ── Web ────────────────────────────────────────────────────────────────────────
 WEB_BASE_URL=https://deine-domain.at   # deine echte URL
@@ -57,16 +55,9 @@ WEB_BASE_URL=https://deine-domain.at   # deine echte URL
 # ── EDA Worker ────────────────────────────────────────────────────────────────
 EDA_TRANSPORT=MAIL
 
-# IMAP (vom edanet.at Mailbox-Zugang)
-EDA_IMAP_HOST=<imap.edanet.at:993>     # ggf. anpassen
-EDA_IMAP_USER=<deine-edanet-email>
-EDA_IMAP_PASSWORD=<imap-passwort>
-
-# SMTP für MaKo-Nachrichten (vom edanet.at Mailbox-Zugang)
-EDA_SMTP_HOST=<smtp.edanet.at:587>     # ggf. anpassen
-EDA_SMTP_USER=<deine-edanet-email>
-EDA_SMTP_PASSWORD=<smtp-passwort>
-EDA_SMTP_FROM=<deine-edanet-email>     # muss mit der registrierten EDA-Adresse übereinstimmen
+# IMAP- und SMTP-Zugang des edanet-Postfachs: nicht mehr in der .env, sondern je EEG in den
+# EEG-Einstellungen (Tab EDA). EDA_IMAP_* und EDA_SMTP_* werden nicht mehr ausgewertet;
+# eine EEG ohne hinterlegte Zugangsdaten sendet und empfängt nichts.
 
 EDA_POLL_INTERVAL=60s
 ```

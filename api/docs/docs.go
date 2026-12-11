@@ -15,7 +15,7 @@ const docTemplate = `{
             "email": "support@eeg.at"
         },
         "license": {
-            "name": "MIT"
+            "name": "AGPL-3.0-only with Commons Clause"
         },
         "version": "{{.Version}}"
     },

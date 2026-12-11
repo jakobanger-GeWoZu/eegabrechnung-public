@@ -3,8 +3,10 @@ package transport
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log/slog"
@@ -22,7 +24,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/lutzerb/eegabrechnung/internal/eda/edaversion"
 	"github.com/lutzerb/eegabrechnung/internal/eda/types"
-	edaxml "github.com/lutzerb/eegabrechnung/internal/eda/xml"
 	"github.com/lutzerb/eegabrechnung/internal/mailutil"
 )
 
@@ -43,6 +44,13 @@ type MailConfig struct {
 type MailTransport struct {
 	cfg MailConfig
 	log *slog.Logger
+
+	// Receipts of the last Poll: the IMAP UID of every message handed to the
+	// caller, and the UIDVALIDITY they belong to. MarkSeen needs both. A
+	// MailTransport is used by one goroutine at a time (the worker creates one
+	// per mailbox and poll cycle), so there is no lock.
+	polledUIDs        map[*types.Message]imap.UID
+	polledUIDValidity uint32
 }
 
 // NewMailTransport creates a new MailTransport. Returns an error if required
@@ -223,12 +231,11 @@ func (t *MailTransport) smtpSend(ctx context.Context, to string, body []byte) er
 // imapTimeout is the total time budget for a single IMAP poll cycle.
 const imapTimeout = 90 * time.Second
 
-// Poll connects to IMAP, fetches unseen messages, marks them as seen, and
-// returns parsed EDA messages. Parsing errors are logged but not fatal.
-func (t *MailTransport) Poll(ctx context.Context) ([]*types.Message, error) {
-	ctx, cancel := context.WithTimeout(ctx, imapTimeout)
-	defer cancel()
-
+// connectInbox dials the IMAP server, logs in and selects INBOX. ctx bounds the
+// whole session: when it ends, the connection is closed, which also unblocks any
+// pending command (go-imap v2 Wait() calls do not observe the context themselves).
+// The caller must Logout the returned client.
+func (t *MailTransport) connectInbox(ctx context.Context) (*imapclient.Client, *imap.SelectData, error) {
 	var c *imapclient.Client
 
 	if t.cfg.IMAPPlain {
@@ -236,7 +243,7 @@ func (t *MailTransport) Poll(ctx context.Context) ([]*types.Message, error) {
 		var err error
 		c, err = imapclient.DialInsecure(t.cfg.IMAPHost, nil)
 		if err != nil {
-			return nil, fmt.Errorf("imap dial: %w", err)
+			return nil, nil, fmt.Errorf("imap dial: %w", err)
 		}
 	} else {
 		// imapclient.DialTLS has no context parameter and blocks forever if the
@@ -257,69 +264,106 @@ func (t *MailTransport) Poll(ctx context.Context) ([]*types.Message, error) {
 		select {
 		case r := <-ch:
 			if r.err != nil {
-				return nil, fmt.Errorf("imap dial: %w", r.err)
+				return nil, nil, fmt.Errorf("imap dial: %w", r.err)
 			}
 			c = r.c
 		case <-ctx.Done():
-			return nil, fmt.Errorf("imap dial timeout: %w", ctx.Err())
+			return nil, nil, fmt.Errorf("imap dial timeout: %w", ctx.Err())
 		}
 	}
-	defer c.Logout()
 
 	// Close the connection when the context is cancelled (or times out).
-	// go-imap v2 Wait() calls do not respect context cancellation on their own,
-	// so we force-close the client to unblock any pending command.
 	go func() {
 		<-ctx.Done()
 		c.Close()
 	}()
 
 	if err := c.Login(t.cfg.IMAPUser, t.cfg.IMAPPassword).Wait(); err != nil {
-		return nil, fmt.Errorf("imap login: %w", err)
+		c.Logout()
+		return nil, nil, fmt.Errorf("imap login: %w", err)
 	}
 
-	if _, err := c.Select("INBOX", nil).Wait(); err != nil {
-		return nil, fmt.Errorf("imap select INBOX: %w", err)
+	selected, err := c.Select("INBOX", nil).Wait()
+	if err != nil {
+		c.Logout()
+		return nil, nil, fmt.Errorf("imap select INBOX: %w", err)
 	}
+	return c, selected, nil
+}
 
-	// Search for unseen messages.
-	searchData, err := c.Search(&imap.SearchCriteria{
+// fallbackMessageID builds the ID of a mail that carries no Message-ID header.
+// It is derived from the mailbox and the IMAP UID, so the same mail gets the
+// same ID every time it is fetched and the worker's duplicate check still
+// recognises it when it is delivered again (a random ID would store it twice).
+func (t *MailTransport) fallbackMessageID(uidValidity uint32, uid imap.UID) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d\x00%d", t.cfg.IMAPHost, t.cfg.IMAPUser, uidValidity, uid)))
+	return "no-message-id-" + hex.EncodeToString(sum[:12])
+}
+
+// Poll connects to IMAP, fetches the unseen messages and returns them parsed.
+// Parsing errors are logged but not fatal.
+//
+// Poll does NOT mark the messages as \Seen. The caller stores them first and then
+// passes the ones that are safely stored to MarkSeen. A message that is never
+// passed to MarkSeen stays unread and is returned again by the next Poll, so a
+// worker that stops between fetching and storing loses nothing.
+func (t *MailTransport) Poll(ctx context.Context) ([]*types.Message, error) {
+	ctx, cancel := context.WithTimeout(ctx, imapTimeout)
+	defer cancel()
+
+	t.polledUIDs = nil
+	t.polledUIDValidity = 0
+
+	c, selected, err := t.connectInbox(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Logout()
+
+	// Search for unseen messages. UIDs, not sequence numbers: MarkSeen runs on a
+	// later connection, and sequence numbers are only valid within one.
+	searchData, err := c.UIDSearch(&imap.SearchCriteria{
 		NotFlag: []imap.Flag{imap.FlagSeen},
 	}, nil).Wait()
 	if err != nil {
 		return nil, fmt.Errorf("imap search: %w", err)
 	}
 
-	if len(searchData.AllSeqNums()) == 0 {
+	unseen := searchData.AllUIDs()
+	if len(unseen) == 0 {
 		t.log.Info("IMAP poll complete", "messages_received", 0)
 		return nil, nil
 	}
 
-	allSeqSet := imap.SeqSetNum(searchData.AllSeqNums()...)
 	fetchOptions := &imap.FetchOptions{
+		UID:      true,
 		Flags:    true,
 		Envelope: true,
 		// Use PEEK so the server does NOT auto-mark messages as \Seen on fetch.
-		// We explicitly mark them as \Seen only after successful processing.
+		// They are marked explicitly by MarkSeen, after the caller has stored them.
 		BodySection: []*imap.FetchItemBodySection{{Peek: true}},
 	}
 
-	fetchCmd := c.Fetch(allSeqSet, fetchOptions)
+	fetchCmd := c.Fetch(imap.UIDSetNum(unseen...), fetchOptions)
 	defer fetchCmd.Close()
 
-	// processedSeqNums tracks every message we handled (success or error) so we
-	// can mark exactly those as \Seen. Messages not in this list were never read
-	// from the stream and remain unread for the next poll cycle.
-	var processedSeqNums []uint32
 	var msgs []*types.Message
+	polled := make(map[*types.Message]imap.UID, len(unseen))
+	// add hands a message to the caller and remembers its UID for MarkSeen.
+	add := func(uid imap.UID, msg *types.Message) {
+		msgs = append(msgs, msg)
+		if uid != 0 {
+			polled[msg] = uid
+		}
+	}
 
 	for {
 		fetchMsg := fetchCmd.Next()
 		if fetchMsg == nil {
 			break
 		}
-		seqNum := fetchMsg.SeqNum
 
+		var uid imap.UID
 		var rawBody []byte
 		var messageID, emailSubject string
 
@@ -329,6 +373,8 @@ func (t *MailTransport) Poll(ctx context.Context) ([]*types.Message, error) {
 				break
 			}
 			switch it := item.(type) {
+			case imapclient.FetchItemDataUID:
+				uid = it.UID
 			case imapclient.FetchItemDataBodySection:
 				data, readErr := io.ReadAll(io.LimitReader(it.Literal, maxMailBytes))
 				if readErr == nil {
@@ -342,20 +388,25 @@ func (t *MailTransport) Poll(ctx context.Context) ([]*types.Message, error) {
 			}
 		}
 
+		if uid == 0 {
+			// Should not happen (UID is requested). Without it the message cannot
+			// be marked later; it is still handed on and will be fetched again.
+			t.log.Warn("IMAP message without UID — cannot be marked as seen", "message_id", messageID)
+		}
+
 		if messageID == "" {
-			messageID = uuid.NewString()
+			messageID = t.fallbackMessageID(selected.UIDValidity, uid)
 		}
 
 		if len(rawBody) == 0 {
 			t.log.Warn("IMAP message has empty body — storing as parse error", "message_id", messageID)
-			processedSeqNums = append(processedSeqNums, seqNum)
-			msgs = append(msgs, &types.Message{
-				ID:        messageID,
-				Process:   types.ProcessParseError,
-				Direction: types.DirectionInbound,
-				Subject:   emailSubject,
+			add(uid, &types.Message{
+				ID:         messageID,
+				Process:    types.ProcessParseError,
+				Direction:  types.DirectionInbound,
+				Subject:    emailSubject,
 				XMLPayload: "(empty IMAP message body)",
-				CreatedAt: time.Now().UTC(),
+				CreatedAt:  time.Now().UTC(),
 			})
 			continue
 		}
@@ -363,8 +414,7 @@ func (t *MailTransport) Poll(ctx context.Context) ([]*types.Message, error) {
 		xmlBody, emailBody := extractPartsFromMIME(rawBody)
 		if xmlBody == "" {
 			t.log.Warn("no XML body found in IMAP message — storing as parse error", "message_id", messageID)
-			processedSeqNums = append(processedSeqNums, seqNum)
-			msgs = append(msgs, &types.Message{
+			add(uid, &types.Message{
 				ID:         messageID,
 				Process:    types.ProcessParseError,
 				Direction:  types.DirectionInbound,
@@ -376,175 +426,66 @@ func (t *MailTransport) Poll(ctx context.Context) ([]*types.Message, error) {
 			continue
 		}
 
-		var edaMsg *types.Message
-
-		if edaxml.IsCRMsg(xmlBody) {
-			record, parseErr := edaxml.ParseCRMsg(xmlBody)
-			if parseErr != nil {
-				t.log.Warn("failed to parse CR_MSG from email — storing as parse error",
-					"message_id", messageID,
-					"error", parseErr,
-				)
-				processedSeqNums = append(processedSeqNums, seqNum)
-				msgs = append(msgs, &types.Message{
-					ID:         messageID,
-					Process:    types.ProcessParseError,
-					Direction:  types.DirectionInbound,
-					Subject:    emailSubject,
-					EmailBody:  emailBody,
-					XMLPayload: xmlBody,
-					CreatedAt:  time.Now().UTC(),
-				})
-				continue
-			}
-			edaMsg = &types.Message{
-				Process:        types.ProcessCRMsg,
-				Direction:      types.DirectionInbound,
-				From:           record.From,
-				To:             record.To,
-				GemeinschaftID: record.GemeinschaftID,
-				Subject:        emailSubject,
-				EmailBody:      emailBody,
-				XMLPayload:     xmlBody,
-				CreatedAt:      time.Now().UTC(),
-			}
-		} else if edaxml.IsCPNotification(xmlBody) {
-			// CPNotification = edanet transport-level delivery confirmation.
-			// Pass through as-is without attempting to parse as Anforderung.
-			notif := edaxml.ParseCPNotification(xmlBody)
-			edaMsg = &types.Message{
-				Process:    "ANTWORT_PT",
-				Direction:  types.DirectionInbound,
-				From:       notif.From,
-				To:         notif.To,
-				Subject:    emailSubject,
-				EmailBody:  emailBody,
-				XMLPayload: xmlBody,
-				CreatedAt:  time.Now().UTC(),
-			}
-		} else if edaxml.IsCMNotification(xmlBody) {
-			// CMNotification = Netzbetreiber consent response (ZUSTIMMUNG_ECON / ABLEHNUNG_ECON).
-			edaMsg = &types.Message{
-				Process:    "CMNotification",
-				Direction:  types.DirectionInbound,
-				Subject:    emailSubject,
-				EmailBody:  emailBody,
-				XMLPayload: xmlBody,
-				CreatedAt:  time.Now().UTC(),
-			}
-			if r, err := edaxml.ParseCMNotification(xmlBody); err == nil {
-				edaMsg.From = r.From
-				edaMsg.To = r.To
-			}
-		} else if edaxml.IsECMPList(xmlBody) {
-			// ECMPList = Zählpunktliste response from Netzbetreiber.
-			edaMsg = &types.Message{
-				Process:    "ECMPList",
-				Direction:  types.DirectionInbound,
-				Subject:    emailSubject,
-				EmailBody:  emailBody,
-				XMLPayload: xmlBody,
-				CreatedAt:  time.Now().UTC(),
-			}
-			if r, err := edaxml.ParseECMPList(xmlBody); err == nil {
-				edaMsg.From = r.From
-				edaMsg.To = r.To
-			}
-		} else if edaxml.IsEDASendError(xmlBody) {
-			// EDASendError = edanet gateway XML validation rejection.
-			edaMsg = &types.Message{
-				Process:    "EDASendError",
-				Direction:  types.DirectionInbound,
-				Subject:    emailSubject,
-				EmailBody:  emailBody,
-				XMLPayload: xmlBody,
-				CreatedAt:  time.Now().UTC(),
-			}
-		} else if edaxml.IsCPDocument(xmlBody) {
-			// CPDocument = CPDocument confirmation from edanet.
-			edaMsg = &types.Message{
-				Process:    "CPDocument",
-				Direction:  types.DirectionInbound,
-				Subject:    emailSubject,
-				EmailBody:  emailBody,
-				XMLPayload: xmlBody,
-				CreatedAt:  time.Now().UTC(),
-			}
-			if r, err := edaxml.ParseCPDocument(xmlBody); err == nil {
-				edaMsg.From = r.From
-				edaMsg.To = r.To
-			}
-		} else if edaxml.IsCMRevoke(xmlBody) {
-			// CMRevoke = Netzbetreiber notifies us of consent revocation.
-			// CM_REV_CUS (AUFHEBUNG_CCMS): customer revoked voluntarily.
-			// CM_REV_IMP (AUFHEBUNG_CCMS_IMP / AUFHEBUNG_CCMI): Netzbetreiber revokes on
-			// its own initiative (impossibility, or a Zählpunkt-Lieferantenwechsel
-			// resetting third-party consents).
-			process := "CM_REV_CUS"
-			edaMsg = &types.Message{
-				Process:    process,
-				Direction:  types.DirectionInbound,
-				Subject:    emailSubject,
-				EmailBody:  emailBody,
-				XMLPayload: xmlBody,
-				CreatedAt:  time.Now().UTC(),
-			}
-			if r, err := edaxml.ParseCMRevoke(xmlBody); err == nil {
-				edaMsg.From = r.From
-				edaMsg.To = r.To
-				if r.MessageCode == "AUFHEBUNG_CCMS_IMP" || r.MessageCode == "AUFHEBUNG_CCMI" {
-					edaMsg.Process = "CM_REV_IMP"
-				}
-			}
-		} else {
-			var parseErr error
-			edaMsg, parseErr = edaxml.ParseAnforderung(xmlBody)
-			if parseErr != nil {
-				t.log.Warn("failed to parse EDA XML from email — storing as parse error",
-					"message_id", messageID,
-					"error", parseErr,
-				)
-				processedSeqNums = append(processedSeqNums, seqNum)
-				msgs = append(msgs, &types.Message{
-					ID:         messageID,
-					Process:    types.ProcessParseError,
-					Direction:  types.DirectionInbound,
-					Subject:    emailSubject,
-					EmailBody:  emailBody,
-					XMLPayload: xmlBody,
-					CreatedAt:  time.Now().UTC(),
-				})
-				continue
-			}
-			edaMsg.Subject = emailSubject
-			edaMsg.EmailBody = emailBody
-		}
-
-		edaMsg.ID = messageID
-		processedSeqNums = append(processedSeqNums, seqNum)
-		msgs = append(msgs, edaMsg)
+		add(uid, classifyInbound(t.log, messageID, emailSubject, emailBody, xmlBody))
 	}
 
 	if err := fetchCmd.Close(); err != nil {
 		t.log.Warn("imap fetch close error", "error", err)
 	}
 
-	// Mark only the messages we actually processed (success + parse errors) as \Seen.
-	// Messages that could not be streamed at all remain unseen for the next poll.
-	if len(processedSeqNums) > 0 {
-		seenSet := imap.SeqSetNum(processedSeqNums...)
-		storeFlags := imap.StoreFlags{
-			Op:     imap.StoreFlagsAdd,
-			Flags:  []imap.Flag{imap.FlagSeen},
-			Silent: true,
-		}
-		if err := c.Store(seenSet, &storeFlags, nil).Close(); err != nil {
-			t.log.Warn("failed to mark messages as seen", "error", err)
-		}
-	}
+	t.polledUIDs = polled
+	t.polledUIDValidity = selected.UIDValidity
 
 	t.log.Info("IMAP poll complete", "messages_received", len(msgs))
 	return msgs, nil
+}
+
+// MarkSeen marks messages returned by the last Poll as \Seen. The caller passes
+// only messages it has stored; everything else stays unread and is returned
+// again by the next Poll. Messages that did not come from the last Poll are
+// ignored. With nothing to mark, no connection is opened.
+//
+// If MarkSeen fails, nothing is lost: the messages are fetched again and the
+// caller's duplicate check (by message ID) skips them.
+func (t *MailTransport) MarkSeen(ctx context.Context, msgs []*types.Message) error {
+	var uids []imap.UID
+	for _, m := range msgs {
+		if uid, ok := t.polledUIDs[m]; ok {
+			uids = append(uids, uid)
+		}
+	}
+	if len(uids) == 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, imapTimeout)
+	defer cancel()
+
+	c, selected, err := t.connectInbox(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Logout()
+
+	// UIDs are only meaningful within one UIDVALIDITY. If the server changed it
+	// since Poll, the numbers may now name other messages: mark nothing.
+	if selected.UIDValidity != t.polledUIDValidity {
+		return fmt.Errorf("imap UIDVALIDITY changed since poll (%d -> %d), nothing marked", t.polledUIDValidity, selected.UIDValidity)
+	}
+
+	storeFlags := imap.StoreFlags{
+		Op:     imap.StoreFlagsAdd,
+		Flags:  []imap.Flag{imap.FlagSeen},
+		Silent: true,
+	}
+	if err := c.Store(imap.UIDSetNum(uids...), &storeFlags, nil).Close(); err != nil {
+		return fmt.Errorf("imap store \\Seen: %w", err)
+	}
+	for _, m := range msgs {
+		delete(t.polledUIDs, m)
+	}
+	t.log.Info("IMAP messages marked as seen", "count", len(uids))
+	return nil
 }
 
 // SendAck sends an ebMS 2.0 acknowledgement back to the message sender via SMTP.

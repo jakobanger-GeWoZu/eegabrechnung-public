@@ -5,16 +5,23 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { listUsers, deleteUser, listAppBackends, type AdminUser } from "@/lib/api";
 import Link from "next/link";
+import { parseSort, sortHref, sortItems } from "@/lib/sort";
+import { SortLink } from "@/components/sort-header";
 
 interface Props {
-  searchParams: Promise<{ success?: string; error?: string }>;
+  searchParams: Promise<{ success?: string; error?: string; sort?: string; dir?: string }>;
 }
+
+const USER_SORT_KEYS = ["name", "email", "rolle"] as const;
+const roleLabel = (role: string) => (role === "admin" ? "Administrator" : "Benutzer");
 
 export default async function AdminUsersPage({ searchParams }: Props) {
   const session = await auth();
   if (!session) redirect("/auth/signin");
   if (session.role !== "admin") redirect("/eegs");
-  const { success: spSuccess, error: spError } = await searchParams;
+  const sp = await searchParams;
+  const { success: spSuccess, error: spError } = sp;
+  const sort = parseSort(sp.sort, sp.dir, USER_SORT_KEYS, "name");
 
   let users: AdminUser[] = [];
   let error: string | null = null;
@@ -24,6 +31,16 @@ export default async function AdminUsersPage({ searchParams }: Props) {
   } catch (err: unknown) {
     error = (err as { message?: string }).message || "Fehler beim Laden der Benutzer.";
   }
+  const sortValue = {
+    name: (u: AdminUser) => u.name,
+    email: (u: AdminUser) => u.email,
+    rolle: (u: AdminUser) => roleLabel(u.role),
+  }[sort.key];
+  users = sortItems(users, sortValue, sort.dir, (u) => u.name, (u) => u.email);
+  const header = (key: (typeof USER_SORT_KEYS)[number], label: string) => (
+    <SortLink href={sortHref("/admin/users", sp, key, sort)} label={label} active={sort.key === key} dir={sort.dir} />
+  );
+
   // Link zu den App-Backends nur, wenn die App-Schnittstelle an der API eingeschaltet ist.
   const appInterfaceOn = await listAppBackends(session.accessToken!).then(() => true).catch(() => false);
 
@@ -87,9 +104,9 @@ export default async function AdminUsersPage({ searchParams }: Props) {
           <table className="w-full text-sm min-w-[500px]">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-100">
-                <th className="text-left px-5 py-3 text-xs font-medium text-slate-500">Name</th>
-                <th className="text-left px-5 py-3 text-xs font-medium text-slate-500">E-Mail</th>
-                <th className="text-left px-5 py-3 text-xs font-medium text-slate-500">Rolle</th>
+                <th className="text-left px-5 py-3 text-xs font-medium text-slate-500">{header("name", "Name")}</th>
+                <th className="text-left px-5 py-3 text-xs font-medium text-slate-500">{header("email", "E-Mail")}</th>
+                <th className="text-left px-5 py-3 text-xs font-medium text-slate-500">{header("rolle", "Rolle")}</th>
                 <th className="text-left px-5 py-3 text-xs font-medium text-slate-500">Erstellt</th>
                 <th className="text-right px-5 py-3 text-xs font-medium text-slate-500">Aktionen</th>
               </tr>
@@ -105,7 +122,7 @@ export default async function AdminUsersPage({ searchParams }: Props) {
                         ? "bg-violet-50 text-violet-700"
                         : "bg-slate-100 text-slate-600"
                     }`}>
-                      {user.role === "admin" ? "Administrator" : "Benutzer"}
+                      {roleLabel(user.role)}
                     </span>
                   </td>
                   <td className="px-5 py-3 text-slate-500">
