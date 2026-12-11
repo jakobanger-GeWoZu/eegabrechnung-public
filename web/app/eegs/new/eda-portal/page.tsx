@@ -38,7 +38,7 @@ export default function EdaPortalUebernahmePage() {
   const [vorhanden, setVorhanden] = useState<{ id: string; name: string } | null>(null);
   const [name, setName] = useState("");
   const [netzbetreiber, setNetzbetreiber] = useState("");
-  const [shareType, setShareType] = useState<"RC_R" | "RC_L">("RC_R");
+  const [shareType, setShareType] = useState<"" | "RC_R" | "RC_L">("");
   const [eingaben, setEingaben] = useState<Record<string, Eingabe>>({});
   const [energiedaten, setEnergiedaten] = useState(true);
   const [autoAbruf, setAutoAbruf] = useState(true);
@@ -77,6 +77,7 @@ export default function EdaPortalUebernahmePage() {
       setPortalId(v.portal_id);
       setVorhanden(d.vorhanden_eeg_id ? { id: d.vorhanden_eeg_id, name: d.vorhanden_name } : null);
       setName(v.name || "");
+      setShareType(v.eda_share_type || "");
       const nb = NETZBETREIBER_LIST.find((n) => n.ecNummer === v.netzbetreiber_ids[0]);
       setNetzbetreiber(nb?.name || "");
       const e: Record<string, Eingabe> = {};
@@ -94,6 +95,10 @@ export default function EdaPortalUebernahmePage() {
     setFehler("");
     if (!name.trim()) {
       setFehler("Bitte einen Namen für die Gemeinschaft eintragen.");
+      return;
+    }
+    if (vorschau.gemeinschaft_typ === "EEG" && !shareType) {
+      setFehler("Bitte angeben, ob die EEG lokal oder regional ist.");
       return;
     }
     setLaedt("anlegen");
@@ -205,6 +210,7 @@ export default function EdaPortalUebernahmePage() {
             <label key={g.portal_id} className="flex items-start gap-3 p-3 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
               <input type="radio" name="gemeinschaft" checked={portalId === g.portal_id} onChange={() => setPortalId(g.portal_id)} className="mt-1" />
               <span className="text-sm">
+                {g.name && <span className="block font-medium text-slate-900">{g.name}</span>}
                 <span className="font-medium text-slate-900">{g.rc}</span>{" "}
                 <span className="text-slate-500">{TYP_TEXT[g.gemeinschaft_typ] || ""}</span>
                 <span className="block font-mono text-xs text-slate-500">{g.ecid}</span>
@@ -249,11 +255,19 @@ export default function EdaPortalUebernahmePage() {
                   <dd className="font-mono text-slate-900">{vorschau.rc}</dd>
                   <dt className="text-slate-500">Gemeinschafts-ID</dt>
                   <dd className="font-mono text-xs text-slate-900 break-all">{vorschau.ecid || "–"}</dd>
+                  {vorschau.eda_dis_model && (
+                    <>
+                      <dt className="text-slate-500">Verteilungsmodell</dt>
+                      <dd className="text-slate-900">{vorschau.eda_dis_model === "S" ? "statisch" : "dynamisch"} (laut Netzbetreiber)</dd>
+                    </>
+                  )}
                 </dl>
                 <div>
                   <label className={labelClass} htmlFor="u-name">Name der Gemeinschaft *</label>
                   <input id="u-name" value={name} onChange={(e) => setName(e.target.value)} className={inputClass} placeholder="z. B. EEG Sonnenkraft Graz" />
-                  {!vorschau.name && <p className="text-xs text-slate-500 mt-1">Das Portal liefert keinen Namen, bitte eintragen.</p>}
+                  <p className="text-xs text-slate-500 mt-1">
+                    {vorschau.name ? "Aus dem EDA-Portal übernommen, bei Bedarf ändern." : "Das Portal liefert keinen Namen, bitte eintragen."}
+                  </p>
                 </div>
                 {vorschau.gemeinschaft_typ === "EEG" && (
                   <div>
@@ -266,7 +280,11 @@ export default function EdaPortalUebernahmePage() {
                         </label>
                       ))}
                     </div>
-                    <p className="text-xs text-slate-500 mt-1">Bitte wie beim Netzbetreiber gemeldet wählen; das Portal liefert diese Angabe nicht.</p>
+                    <p className="text-xs text-slate-500 mt-1">
+                      {vorschau.eda_share_type
+                        ? "Aus dem EDA-Portal übernommen (so beim Netzbetreiber gemeldet)."
+                        : "Das Portal liefert diese Angabe nicht. Bitte wie beim Netzbetreiber gemeldet wählen."}
+                    </p>
                   </div>
                 )}
                 {!["BEG", "P2P", "EVA"].includes(vorschau.gemeinschaft_typ) && (

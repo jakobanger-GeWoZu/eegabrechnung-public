@@ -79,6 +79,7 @@ type uebernahmeGemeinschaft struct {
 	PortalID     string `json:"portal_id"`
 	RC           string `json:"rc"`
 	ECID         string `json:"ecid"`
+	Name         string `json:"name,omitempty"`
 	Typ          string `json:"gemeinschaft_typ"`
 	VorhandenID  string `json:"vorhanden_eeg_id,omitempty"`
 	VorhandenNam string `json:"vorhanden_name,omitempty"`
@@ -138,6 +139,18 @@ func (h *EDAPortalUebernahmeHandler) lesen(ctx context.Context, z uebernahmeZuga
 	if err != nil {
 		return nil, nil, err
 	}
+	// Lokal/regional und Verteilungsmodell: fehlt etwas, aus der ECMPList des
+	// Netzbetreibers im Prozessmonitor lesen (nur zum Vorausfüllen).
+	eeg := edaportal.TypAusRC(g.RC) == "EEG"
+	if (eeg && st.Art == "" && g.Art == "") || st.DisModel == "" {
+		t, d := c.ArtAusNachrichten(ctx, g.PortalID, g.ECID, h.heute())
+		if st.Art == "" && g.Art == "" && (t == "RC_L" || t == "RC_R") {
+			st.Art = t
+		}
+		if st.DisModel == "" {
+			st.DisModel = d
+		}
+	}
 	v := edaportal.BaueVorschau(*g, st, h.heute())
 	return &v, nil, nil
 }
@@ -194,7 +207,7 @@ func (h *EDAPortalUebernahmeHandler) Vorschau(w http.ResponseWriter, r *http.Req
 	if v == nil {
 		out := make([]uebernahmeGemeinschaft, 0, len(liste))
 		for _, g := range liste {
-			e := uebernahmeGemeinschaft{PortalID: g.PortalID, RC: g.RC, ECID: g.ECID, Typ: edaportal.TypAusRC(g.RC)}
+			e := uebernahmeGemeinschaft{PortalID: g.PortalID, RC: g.RC, ECID: g.ECID, Name: g.Name, Typ: edaportal.TypAusRC(g.RC)}
 			if vh, _ := h.vorhandene(r.Context(), claims.OrganizationID, g.RC, g.ECID); vh != nil {
 				e.VorhandenID, e.VorhandenNam = vh.ID.String(), vh.DisplayNameOrName()
 			}
@@ -316,6 +329,7 @@ func (h *EDAPortalUebernahmeHandler) Anlegen(w http.ResponseWriter, r *http.Requ
 		Netzbetreiber:     req.Netzbetreiber,
 		Name:              req.Name,
 		EdaMarktpartnerID: v.RC,
+		EdaDisModel:       v.DisModel, // "" = Standard (dynamisch)
 	}
 	if !domain.AllowsMultiNetzbetreiber(v.Typ) {
 		eeg.EdaNetzbetreiberID = nbID
