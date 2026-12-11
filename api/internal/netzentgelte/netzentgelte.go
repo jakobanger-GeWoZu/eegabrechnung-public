@@ -227,7 +227,12 @@ func TarifartSchluessel(messart, variante string) string {
 }
 
 // Gemeinschaft leitet die Spalte der Ermäßigungstabelle aus Gemeinschaftstyp und ECType ab.
-// "" = keine Ermäßigung in der Datenquelle.
+// "" = keine Spalte. Die Datenquelle kennt außerdem „standort“ (Standortbereich, ab 2027
+// im Entwurf der SNE-T-V 2027, § 9 Z 3, 100 %) und „beg“ (im Format vorgesehen, ohne
+// Einträge). Welche Gemeinschaftsart (z. B. GEA) den Standortbereich nutzt, sagt die
+// Datenquelle nicht; diese Zuordnung wird hier bewusst nicht angenommen. Ohne Spalte
+// rechnet der Kostenvergleich ohne Ermäßigung und markiert die Monate
+// (kostenvergleich.Regeln.NetzReduktionOffen).
 func Gemeinschaft(gemeinschaftTyp, shareType string) string {
 	if gemeinschaftTyp != "EEG" {
 		return ""

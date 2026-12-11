@@ -117,3 +117,11 @@ func TestFixkostenJeBezugszaehlpunkt(t *testing.T) {
 	nah(t, "Netz fix 2 ZP", e.BezugOhneEEG.NetzEur, 10)
 	nah(t, "Förderpauschale 2 ZP", e.BezugOhneEEG.AbgabenEur, 2)
 }
+
+func TestStandardRegelnErmaessigungOffen(t *testing.T) {
+	for typ, offen := range map[string]bool{"EEG": false, "BEG": false, "GEA": true, "P2P": true, "EVA": true} {
+		if got := StandardRegeln(typ, "").NetzReduktionOffen; got != offen {
+			t.Errorf("%s: NetzReduktionOffen = %v, want %v", typ, got, offen)
+		}
+	}
+}

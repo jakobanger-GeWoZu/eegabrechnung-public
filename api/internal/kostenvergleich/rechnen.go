@@ -57,6 +57,10 @@ type Regeln struct {
 	// NetzReduktionPct: Ermäßigung auf den Arbeitspreis des Netznutzungsentgelts
 	// für Strom aus der Gemeinschaft (EEG lokal 57, regional 28, sonst 0).
 	NetzReduktionPct float64 `json:"netz_reduktion_pct"`
+	// NetzReduktionOffen: Für diese Gemeinschaftsart (oder Netzebene) ist keine Ermäßigung
+	// hinterlegt. Gerechnet wird dann ohne Ermäßigung, der Monat wird markiert; das ist
+	// keine Aussage, dass es keine Ermäßigung gibt.
+	NetzReduktionOffen bool `json:"netz_reduktion_offen"`
 	// ElAbgabeBefreit: Elektrizitätsabgabe entfällt für den EEG-Anteil.
 	ElAbgabeBefreit bool `json:"elektrizitaetsabgabe_befreit"`
 	// FoerderbeitragBefreit: Erneuerbaren-Förderbeitrag entfällt für den EEG-Anteil.
@@ -222,9 +226,13 @@ func Runde(e Ergebnis) Ergebnis {
 	}
 }
 
-// StandardRegeln leitet die Regeln aus Gemeinschaftstyp und ECType ab.
-// EEG lokal (RC_L) 57 %, regional (RC_R) 28 % Ermäßigung auf den Netz-Arbeitspreis
-// (Systemnutzungsentgelte-Verordnung); GEA/BEG/P2P/EVA ohne Ermäßigung.
+// StandardRegeln leitet die Regeln aus Gemeinschaftstyp und ECType ab, wenn weder die
+// Referenzwert-Zeile (Datenquelle netzentgelte-at) noch die Einstellungen der EEG eine
+// Ermäßigung nennen. EEG lokal (RC_L) 57 %, regional (RC_R) 28 % Ermäßigung auf den
+// Netz-Arbeitspreis (Systemnutzungsentgelte-Verordnung 2026, Netzebenen 6 und 7); BEG
+// ohne Ermäßigung. Für GEA, P2P und EVA ist keine Ermäßigung hinterlegt
+// (NetzReduktionOffen): Die Datenquelle führt dafür keine eigene Spalte, eine Zuordnung
+// wird hier nicht angenommen.
 // Elektrizitätsabgabe entfällt für EEG und gemeinschaftliche Erzeugungsanlagen,
 // nicht für BEG (BMF). Förderbeitrag: nur EEG.
 func StandardRegeln(gemeinschaftTyp, shareType string) Regeln {
@@ -237,8 +245,12 @@ func StandardRegeln(gemeinschaftTyp, shareType string) Regeln {
 		}
 		r.ElAbgabeBefreit = true
 		r.FoerderbeitragBefreit = true
+	case "BEG":
 	case "GEA":
 		r.ElAbgabeBefreit = true
+		r.NetzReduktionOffen = true
+	default:
+		r.NetzReduktionOffen = true
 	}
 	return r
 }

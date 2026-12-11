@@ -265,7 +265,10 @@ export default function KostenvergleichAnsicht({
                   {data.monate.map((m) => (
                     <Fragment key={m.monat}>
                       <tr className="cursor-pointer hover:bg-slate-50" onClick={() => setOffen(offen === m.monat ? null : m.monat)}>
-                        <td className="py-1">{offen === m.monat ? "▾" : "▸"} {monatName(m.monat)}</td>
+                        <td className="py-1">
+                          {offen === m.monat ? "▾" : "▸"} {monatName(m.monat)}
+                          {m.ermaessigung_offen && <span className="ml-1 text-amber-700" title="Ohne Ermäßigung auf das Netzentgelt gerechnet, weil keine hinterlegt ist">*</span>}
+                        </td>
                         {data.verbraucher && <>
                           <td className="text-right">{kwh(m.mengen.verbrauch_kwh)}</td>
                           <td className="text-right">{kwh(m.mengen.eeg_bezug_kwh)}</td>
@@ -307,7 +310,10 @@ export default function KostenvergleichAnsicht({
               <div><strong>Einspeisevergütung Abnehmer:</strong> {data.einspeisung.quelle === "fehlt" ? "fehlt" : `${ct(data.einspeisung.ct_kwh)} – ${QUELLE[data.einspeisung.quelle]}`}</div>
             )}
             <div>
-              <strong>Für den EEG-Anteil:</strong> Netznutzungsentgelt (Arbeitspreis) −{data.regeln.netz_reduktion_pct.toLocaleString("de-AT")} %
+              <strong>Für den EEG-Anteil:</strong>{" "}
+              {data.regeln.netz_reduktion_offen
+                ? "Ermäßigung auf das Netznutzungsentgelt noch nicht hinterlegt (ohne Ermäßigung gerechnet, Monate mit * markiert)"
+                : <>Netznutzungsentgelt (Arbeitspreis) −{data.regeln.netz_reduktion_pct.toLocaleString("de-AT")} %</>}
               {data.regeln.elektrizitaetsabgabe_befreit && ", keine Elektrizitätsabgabe"}
               {data.regeln.foerderbeitrag_befreit && ", kein Erneuerbaren-Förderbeitrag"}
             </div>

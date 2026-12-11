@@ -77,6 +77,9 @@ type kvMonat struct {
 	Ergebnis  kostenvergleich.Ergebnis    `json:"ergebnis"`
 	TarifID   *uuid.UUID                  `json:"tarif_id,omitempty"`
 	Gerechnet bool                        `json:"gerechnet"` // false = keine Referenzwerte für den Monat
+	// ErmaessigungOffen: gerechnet ohne Netz-Ermäßigung, weil für diese Gemeinschaftsart bzw.
+	// Netzebene keine hinterlegt ist (Anzeige markiert den Monat).
+	ErmaessigungOffen bool `json:"ermaessigung_offen,omitempty"`
 }
 
 type kvAnnahmeLieferant struct {
@@ -244,6 +247,7 @@ func (h *KostenvergleichHandler) regelnFuer(ctx context.Context, eeg *domain.EEG
 	r := kostenvergleich.StandardRegeln(eeg.GemeinschaftTyp, share)
 	if e.NetzReduktionPct != nil {
 		r.NetzReduktionPct = *e.NetzReduktionPct
+		r.NetzReduktionOffen = false
 	}
 	if e.ElAbgabeBefreit != nil {
 		r.ElAbgabeBefreit = *e.ElAbgabeBefreit
@@ -252,6 +256,37 @@ func (h *KostenvergleichHandler) regelnFuer(ctx context.Context, eeg *domain.EEG
 		r.FoerderbeitragBefreit = *e.FoerderbeitragBefreit
 	}
 	return r, share
+}
+
+// ermaessigungFuer: Regeln eines Monats. zeile = Ermäßigung der Referenzwert-Zeile (nil =
+// keine), ausEinstellungen = die EEG hat die Ermäßigung in den Einstellungen festgelegt.
+// Die eingebauten Werte für EEG (28 bzw. 57 %) gelten laut Verordnung 2026 nur für die
+// Netzebenen 6 und 7; für eine andere Netzebene ohne Wert aus Zeile oder Einstellungen ist
+// die Ermäßigung offen (kein Wert angenommen). Offen heißt: ohne Ermäßigung gerechnet.
+func ermaessigungFuer(basis kostenvergleich.Regeln, zeile *float64, ausEinstellungen bool, gemeinschaftTyp string, ebene int) kostenvergleich.Regeln {
+	r := basis
+	switch {
+	case zeile != nil:
+		r.NetzReduktionPct, r.NetzReduktionOffen = *zeile, false
+	case ausEinstellungen:
+	case gemeinschaftTyp == "EEG" && ebene >= 1 && ebene <= 5:
+		r.NetzReduktionOffen = true
+	}
+	if r.NetzReduktionOffen {
+		r.NetzReduktionPct = 0
+	}
+	return r
+}
+
+// kvHinweisErmaessigungOffen: Hinweis für die Verwaltung, wenn Monate ohne hinterlegte
+// Ermäßigung gerechnet sind.
+func kvHinweisErmaessigungOffen(gemeinschaftTyp string, ebene int) string {
+	if gemeinschaftTyp == "EEG" {
+		return "Ermäßigung für Netzebene " + itoa(ebene) + " noch nicht hinterlegt: Die markierten Monate sind ohne Ermäßigung auf das Netzentgelt gerechnet. " +
+			"Netzentgelte aus der Datenquelle übernehmen oder die Ermäßigung unter Einstellungen › Kostenvergleich eintragen."
+	}
+	return "Ermäßigung für diese Gemeinschaftsart noch nicht hinterlegt: Die markierten Monate sind ohne Ermäßigung auf das Netzentgelt gerechnet. " +
+		"Wer den geltenden Satz kennt, trägt ihn unter Einstellungen › Kostenvergleich ein."
 }
 
 var errKVMemberFremd = errors.New("member not in eeg")
@@ -339,7 +374,8 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	// Umsatzsteuer auf die Einspeisung: dieselbe Regel wie auf der EEG-Gutschrift.
 	einspUSt := invoice.GenerationVATPct(member)
 
-	richtwertFehlt, einspeiseFehlt, netzFehlt := false, false, false
+	richtwertFehlt, einspeiseFehlt, netzFehlt, ermOffen := false, false, false, false
+	var letzteRegeln *kostenvergleich.Regeln // Regeln des neuesten gerechneten Monats (Anzeige)
 	ermaessigungen := []float64{} // je Monat verwendete Ermäßigung, ohne Doppelte
 	varSumme := map[string]kostenvergleich.Ergebnis{}
 	varFehlt := map[string]bool{}
@@ -416,14 +452,16 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 			continue
 		}
 		t := tz.Tarif
-		// Ermäßigung ab dieser Zeile (z. B. neue Verordnung ab 1.1.2027) vor der allgemeinen Regel.
-		regeln := resp.Regeln
-		if tz.NetzReduktionPct != nil {
-			regeln.NetzReduktionPct = *tz.NetzReduktionPct
-		}
-		if !slices.Contains(ermaessigungen, regeln.NetzReduktionPct) {
+		// Ermäßigung: aus der Zeile (z. B. Datenquelle, neue Verordnung ab 1.1.2027), sonst aus
+		// den Einstellungen, sonst die eingebaute Regel des Gemeinschaftstyps.
+		regeln := ermaessigungFuer(resp.Regeln, tz.NetzReduktionPct, einst.NetzReduktionPct != nil, eeg.GemeinschaftTyp, mnetz.Ebene)
+		if regeln.NetzReduktionOffen {
+			km.ErmaessigungOffen = true
+			ermOffen = true
+		} else if !slices.Contains(ermaessigungen, regeln.NetzReduktionPct) {
 			ermaessigungen = append(ermaessigungen, regeln.NetzReduktionPct)
 		}
+		letzteRegeln = &regeln
 		if vertrag.LieferantCtKwh != nil {
 			t.LieferantCtKwh = *vertrag.LieferantCtKwh
 		}
@@ -498,8 +536,11 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	}
 
 	// Angezeigte Regel: die des neuesten gerechneten Monats.
-	if ref != nil && ref.NetzReduktionPct != nil {
-		resp.Regeln.NetzReduktionPct = *ref.NetzReduktionPct
+	if letzteRegeln != nil {
+		resp.Regeln = *letzteRegeln
+	}
+	if ermOffen {
+		resp.Hinweise = append(resp.Hinweise, kvHinweisErmaessigungOffen(eeg.GemeinschaftTyp, mnetz.Ebene))
 	}
 	if len(ermaessigungen) > 1 {
 		txt := make([]string, len(ermaessigungen))

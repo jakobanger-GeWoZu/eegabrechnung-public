@@ -48,6 +48,11 @@ type kvMitgliedNetz struct {
 	MinPasst int
 	// Fehlt: was zu übernehmen ist, wenn es keine solche Zeile gibt.
 	Fehlt string
+	// Bereich und Ebene des maßgeblichen (ersten Bezugs-)Zählpunkts; ""/0 = unbekannt.
+	Bereich string
+	Ebene   int
+	// Haupt: Hauptnetzbereich der EEG (für ihn gelten die allgemeinen Zeilen).
+	Haupt string
 }
 
 // kvPasst: Vorrang einer Zeile für ein Mitglied (0 = passt nicht): 8 Netzbetreiber,
@@ -323,7 +328,7 @@ func (k *kvNetzKontext) zeilen(b string, a netzentgelte.Auswahl, abweichend bool
 // (ohne solche alle); haben sie verschiedene Netzebenen, gilt der erste und es gibt
 // einen Hinweis. unbekannt: Netzbetreiber-Kennungen ohne Netzbereich.
 func (k *kvNetzKontext) mitglied(memberID uuid.UUID, nb []string, tarife []repository.KVTarifZeile) (m kvMitgliedNetz, unbekannt []string, hinweise []string) {
-	m.NB = nb
+	m.NB, m.Haupt = nb, k.hauptBereich
 	var eigene []repository.ZPNetz
 	for _, z := range k.zps {
 		if z.MemberID != memberID {
@@ -368,6 +373,7 @@ func (k *kvNetzKontext) mitglied(memberID uuid.UUID, nb []string, tarife []repos
 		return m, unbekannt, nil
 	}
 	g := gruppen[0]
+	m.Bereich, m.Ebene, m.Haupt = g.b, g.a.Netzebene, k.hauptBereich
 	if len(gruppen) > 1 {
 		hinweise = append(hinweise, "Zählpunkte mit verschiedener Netzebene oder Tarifart: gerechnet mit Netzebene "+
 			itoa(g.a.Netzebene)+" (erster Bezugs-Zählpunkt).")

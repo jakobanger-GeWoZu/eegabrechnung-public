@@ -16,7 +16,7 @@ export interface KVMengen {
 }
 export interface KVMonat {
   monat: string; von: string; bis: string; mengen: KVMengen; eeg: { bezug_eur: number; gutschrift_eur: number };
-  ergebnis: KVErgebnis; gerechnet: boolean;
+  ergebnis: KVErgebnis; gerechnet: boolean; ermaessigung_offen?: boolean;
 }
 export interface KVTarif {
   lieferant_ct_kwh: number; lieferant_grund_eur_jahr: number;
@@ -32,7 +32,9 @@ export interface KVVertrag {
   lieferant_ct_kwh: number | null; lieferant_grund_eur_jahr: number | null; einspeise_ct_kwh: number | null;
   geaendert_von?: string; updated_at?: string;
 }
-export interface KVRegeln { netz_reduktion_pct: number; elektrizitaetsabgabe_befreit: boolean; foerderbeitrag_befreit: boolean }
+export interface KVRegeln {
+  netz_reduktion_pct: number; netz_reduktion_offen?: boolean; elektrizitaetsabgabe_befreit: boolean; foerderbeitrag_befreit: boolean;
+}
 export interface KVAntwort {
   jahr: number; von?: string; bis?: string; hat_daten: boolean; verbraucher: boolean; erzeuger: boolean;
   summe: KVErgebnis; summe_mengen: KVMengen; monate: KVMonat[]; regeln: KVRegeln;

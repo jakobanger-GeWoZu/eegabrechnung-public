@@ -1,0 +1,42 @@
+package handler
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/lutzerb/eegabrechnung/internal/kostenvergleich"
+)
+
+func TestErmaessigungFuer(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	eeg := kostenvergleich.StandardRegeln("EEG", "RC_L")
+	gea := kostenvergleich.StandardRegeln("GEA", "")
+	cases := []struct {
+		name  string
+		basis kostenvergleich.Regeln
+		zeile *float64
+		einst bool
+		typ   string
+		ebene int
+		want  float64
+		offen bool
+	}{
+		{"EEG Netzebene 7 eingebaut", eeg, nil, false, "EEG", 7, 57, false},
+		{"EEG Zeile gewinnt", eeg, f(49), false, "EEG", 7, 49, false},
+		{"EEG Netzebene 5 ohne Zeile offen", eeg, nil, false, "EEG", 5, 0, true},
+		{"EEG Netzebene 5 aus Zeile", eeg, f(64), false, "EEG", 5, 64, false},
+		{"EEG Netzebene 5 aus Einstellungen", kostenvergleich.Regeln{NetzReduktionPct: 30}, nil, true, "EEG", 5, 30, false},
+		{"GEA ohne Zeile offen", gea, nil, false, "GEA", 7, 0, true},
+		{"GEA mit Zeile", gea, f(100), false, "GEA", 7, 100, false},
+		{"BEG ohne Ermäßigung, nicht offen", kostenvergleich.StandardRegeln("BEG", "CC"), nil, false, "BEG", 7, 0, false},
+	}
+	for _, c := range cases {
+		r := ermaessigungFuer(c.basis, c.zeile, c.einst, c.typ, c.ebene)
+		if r.NetzReduktionPct != c.want || r.NetzReduktionOffen != c.offen {
+			t.Errorf("%s: got %v/%v, want %v/%v", c.name, r.NetzReduktionPct, r.NetzReduktionOffen, c.want, c.offen)
+		}
+	}
+	if h := kvHinweisErmaessigungOffen("GEA", 7); !strings.Contains(h, "Gemeinschaftsart noch nicht hinterlegt") {
+		t.Errorf("Hinweis GEA: %q", h)
+	}
+}
