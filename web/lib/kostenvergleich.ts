@@ -83,6 +83,7 @@ export interface KVGesamt {
   mitglieder: { member_id: string; mitglieds_nr: string; name: string; verbraucher: boolean; erzeuger: boolean; gerechnet: boolean;
     vorteil_eur: number; varianten: Record<string, number> }[];
   varianten: KVVariante[]; spanne?: KVSpanne; datenquelle_econtrol: boolean; hinweise: string[]; quellen?: KVQuellen;
+  berechnet_am?: string;
 }
 
 export interface KVZugang {

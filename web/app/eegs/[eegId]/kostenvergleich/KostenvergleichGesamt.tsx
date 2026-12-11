@@ -18,14 +18,25 @@ export default function KostenvergleichGesamt({ eegId }: { eegId: string }) {
   const [laedt, setLaedt] = useState(false);
   const [fehler, setFehler] = useState<string | null>(null);
 
-  const laden = useCallback(async (j: number) => {
+  // Große EEGs rechnen länger, als eine Anfrage dauern darf: Die API rechnet dann im
+  // Hintergrund weiter (202) und wir fragen alle 3 Sekunden nach. neu = Zwischenspeicher übergehen.
+  const laden = useCallback(async (j: number, neu = false) => {
     setLaedt(true);
     setFehler(null);
     try {
-      const res = await fetch(`/api/eegs/${eegId}/kostenvergleich/gesamt?jahr=${j}`, { cache: "no-store" });
-      const d = await res.json();
-      if (!res.ok) throw new Error(d.error || `Fehler ${res.status}`);
-      setData(d);
+      let url = `/api/eegs/${eegId}/kostenvergleich/gesamt?jahr=${j}${neu ? "&neu=1" : ""}`;
+      for (let i = 0; ; i++) {
+        const res = await fetch(url, { cache: "no-store" });
+        const d = await res.json();
+        if (res.status === 202 && i < 400) {
+          url = `/api/eegs/${eegId}/kostenvergleich/gesamt?jahr=${j}`;
+          await new Promise((r) => setTimeout(r, 3000));
+          continue;
+        }
+        if (!res.ok) throw new Error(d.error || `Fehler ${res.status}`);
+        setData(d);
+        break;
+      }
     } catch (e) {
       setFehler(e instanceof Error ? e.message : "Fehler beim Laden");
     } finally {
@@ -46,11 +57,14 @@ export default function KostenvergleichGesamt({ eegId }: { eegId: string }) {
             {jahre.map((j) => <option key={j} value={j}>{j}</option>)}
           </select>
         </label>
-        <button onClick={() => laden(jahr)} disabled={laedt}
+        <button onClick={() => laden(jahr, !!data)} disabled={laedt}
           className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700 disabled:opacity-50">
           {laedt ? "Rechne… (kann bei vielen Mitgliedern eine Weile dauern)" : data ? "Neu berechnen" : "Berechnen"}
         </button>
         {fehler && <span className="text-sm text-red-600">{fehler}</span>}
+        {data?.berechnet_am && !laedt && (
+          <span className="text-xs text-slate-500">berechnet {new Date(data.berechnet_am).toLocaleString("de-AT", { dateStyle: "short", timeStyle: "short" })}</span>
+        )}
       </div>
 
       {data && (

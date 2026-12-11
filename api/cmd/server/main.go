@@ -163,6 +163,8 @@ func main() {
 	var kostenvergleichHandler *handler.KostenvergleichHandler
 	if kostenvergleichAn {
 		kostenvergleichHandler = handler.NewKostenvergleichHandler(repository.NewKostenvergleichRepository(pool), eegRepo, memberRepo, readingRepo, billingSvc, portalHandler, encKey)
+		// Portal: höchstens 6 Berechnungen je Mitglied und Minute (je bis zu 12 Probeläufe der Abrechnung).
+		kostenvergleichHandler.SetPortalLimit(apimiddleware.NewIPRateLimiter(6, time.Minute))
 		// Netzentgelte aus der gemeinsamen Datenquelle (NETZENTGELTE_URL, „off“ = aus).
 		if u := getEnv("NETZENTGELTE_URL", netzentgelte.StandardURL); u != "off" {
 			kostenvergleichHandler.SetNetzentgelteQuelle(u, &http.Client{Timeout: 30 * time.Second})

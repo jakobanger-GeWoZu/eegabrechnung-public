@@ -226,4 +226,31 @@ func TestKostenvergleichZugriff(t *testing.T) {
 	if rec := asAdmin("PUT", e(eegA)+"/einstellungen", ein); rec.Code != 200 {
 		t.Errorf("portal mit Produktivzugang und -werten: %d %s", rec.Code, rec.Body.String())
 	}
+
+	// Summe der Gemeinschaft: Ergebnis bleibt im Zwischenspeicher, neu=1 rechnet neu.
+	var g1, g2, g3 kvGesamtAntwort
+	_ = json.Unmarshal(asAdmin("GET", e(eegA)+"/gesamt?jahr=2026", "").Body.Bytes(), &g1)
+	_ = json.Unmarshal(asAdmin("GET", e(eegA)+"/gesamt?jahr=2026", "").Body.Bytes(), &g2)
+	if g1.BerechnetAm == nil || g2.BerechnetAm == nil || !g1.BerechnetAm.Equal(*g2.BerechnetAm) {
+		t.Errorf("gesamt nicht zwischengespeichert: %v %v", g1.BerechnetAm, g2.BerechnetAm)
+	}
+	_ = json.Unmarshal(asAdmin("GET", e(eegA)+"/gesamt?jahr=2026&neu=1", "").Body.Bytes(), &g3)
+	if g3.BerechnetAm == nil || !g3.BerechnetAm.After(*g1.BerechnetAm) {
+		t.Errorf("neu=1 hat nicht neu gerechnet: %v %v", g1.BerechnetAm, g3.BerechnetAm)
+	}
+	// Läuft die Berechnung länger als die Wartezeit, antwortet die API 202.
+	alt := kvGesamtWarten
+	kvGesamtWarten = 0
+	defer func() { kvGesamtWarten = alt }()
+	v, _ := kvGesamtJobs.Load(eegA)
+	job := v.(*kvGesamtJob)
+	job.mu.Lock()
+	job.laeuft, job.fertig = true, make(chan struct{})
+	job.mu.Unlock()
+	if rec := asAdmin("GET", e(eegA)+"/gesamt?jahr=2026", ""); rec.Code != 202 {
+		t.Errorf("laufende Berechnung: %d %s", rec.Code, rec.Body.String())
+	}
+	job.mu.Lock()
+	job.laeuft = false
+	job.mu.Unlock()
 }

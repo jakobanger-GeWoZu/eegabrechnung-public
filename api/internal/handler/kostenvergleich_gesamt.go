@@ -7,10 +7,13 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/lutzerb/eegabrechnung/internal/domain"
@@ -38,12 +41,33 @@ type kvGesamtAntwort struct {
 	Spanne              *kvSpanne                `json:"spanne,omitempty"`
 	DatenquelleEControl bool                     `json:"datenquelle_econtrol"`
 	Quellen             kvQuellen                `json:"quellen"`
+	BerechnetAm         *time.Time               `json:"berechnet_am,omitempty"`
 	Hinweise            []string                 `json:"hinweise"`
 }
 
-// kvGesamtSperre: höchstens eine EEG-weite Berechnung je EEG gleichzeitig (Probeläufe
-// für alle Mitglieder sind teuer).
-var kvGesamtSperre sync.Map // eegID → *sync.Mutex
+// kvGesamtJob: EEG-weite Berechnung im Hintergrund. Sie macht einen Probelauf der
+// Abrechnung je Monat für alle Mitglieder und kann bei großen EEGs länger dauern als der
+// WriteTimeout der API (60 s). Deshalb läuft sie losgelöst von der Anfrage (höchstens
+// kvGesamtMaxDauer), je EEG höchstens eine gleichzeitig, und das Ergebnis bleibt
+// kvGesamtGueltig im Speicher. Die Anfrage wartet kurz (kvGesamtWarten); ist die
+// Berechnung bis dahin nicht fertig, antwortet sie 202 und die Oberfläche fragt nach.
+type kvGesamtJob struct {
+	mu        sync.Mutex
+	jahr      int
+	laeuft    bool
+	fertig    chan struct{}
+	gestartet time.Time
+	am        time.Time
+	resp      *kvGesamtAntwort
+	fehler    bool
+}
+
+var (
+	kvGesamtJobs     sync.Map // eegID → *kvGesamtJob
+	kvGesamtWarten   = 20 * time.Second
+	kvGesamtGueltig  = 30 * time.Minute
+	kvGesamtMaxDauer = 15 * time.Minute
+)
 
 func (h *KostenvergleichHandler) rechneGesamt(ctx context.Context, eeg *domain.EEG, jahr int) (kvGesamtAntwort, error) {
 	resp := kvGesamtAntwort{Jahr: jahr, Mitglieder: []kvGesamtMitglied{}, Varianten: []kvVariante{}, Hinweise: []string{}, Quellen: neueQuellen()}
@@ -166,7 +190,9 @@ func kvName(m domain.Member) string {
 	return n
 }
 
-// GetGesamt: GET /eegs/{eegID}/kostenvergleich/gesamt?jahr= — Summe aller Mitglieder.
+// GetGesamt: GET /eegs/{eegID}/kostenvergleich/gesamt?jahr=[&neu=1] — Summe aller Mitglieder.
+// 200 mit Ergebnis (aus dem Zwischenspeicher, solange jünger als kvGesamtGueltig und nicht
+// neu=1), 202 {status: "laeuft"} solange die Berechnung im Hintergrund läuft.
 func (h *KostenvergleichHandler) GetGesamt(w http.ResponseWriter, r *http.Request) {
 	_, eeg, ok := requireEEGAccess(w, r, h.eegRepo)
 	if !ok {
@@ -177,17 +203,72 @@ func (h *KostenvergleichHandler) GetGesamt(w http.ResponseWriter, r *http.Reques
 		jsonError(w, "invalid jahr", http.StatusBadRequest)
 		return
 	}
-	mu, _ := kvGesamtSperre.LoadOrStore(eeg.ID, &sync.Mutex{})
-	if !mu.(*sync.Mutex).TryLock() {
-		jsonError(w, "Die Berechnung für diese EEG läuft bereits, bitte kurz warten.", http.StatusConflict)
+	v, _ := kvGesamtJobs.LoadOrStore(eeg.ID, &kvGesamtJob{})
+	job := v.(*kvGesamtJob)
+	job.mu.Lock()
+	switch {
+	case job.laeuft && job.jahr != jahr:
+		job.mu.Unlock()
+		jsonError(w, "Für diese EEG läuft gerade die Berechnung eines anderen Jahres, bitte kurz warten.", http.StatusConflict)
+		return
+	case job.laeuft:
+	case job.resp != nil && job.jahr == jahr && r.URL.Query().Get("neu") != "1" && time.Since(job.am) < kvGesamtGueltig:
+		resp := *job.resp
+		job.mu.Unlock()
+		writeKV(w, resp)
+		return
+	default:
+		job.jahr, job.laeuft, job.fertig, job.gestartet, job.resp, job.fehler = jahr, true, make(chan struct{}), time.Now(), nil, false
+		go h.gesamtImHintergrund(job, eeg, jahr)
+	}
+	fertig := job.fertig
+	job.mu.Unlock()
+
+	select {
+	case <-fertig:
+	case <-time.After(kvGesamtWarten):
+	case <-r.Context().Done():
 		return
 	}
-	defer mu.(*sync.Mutex).Unlock()
-	resp, err := h.rechneGesamt(r.Context(), eeg, jahr)
-	if err != nil {
-		slog.Error("kostenvergleich gesamt", "error", err, "eeg_id", eeg.ID)
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	switch {
+	case job.laeuft:
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "laeuft", "gestartet": job.gestartet})
+	case job.fehler || job.resp == nil:
 		jsonError(w, "calculation error", http.StatusInternalServerError)
-		return
+	default:
+		writeKV(w, *job.resp)
 	}
-	writeKV(w, resp)
+}
+
+func (h *KostenvergleichHandler) gesamtImHintergrund(job *kvGesamtJob, eeg *domain.EEG, jahr int) {
+	ctx, cancel := context.WithTimeout(context.Background(), kvGesamtMaxDauer)
+	defer cancel()
+	var resp kvGesamtAntwort
+	var err error
+	func() {
+		defer func() { // ein Fehler im Probelauf darf den Job nicht auf „läuft“ stehen lassen
+			if p := recover(); p != nil {
+				err = fmt.Errorf("panic: %v", p)
+			}
+		}()
+		resp, err = h.rechneGesamt(ctx, eeg, jahr)
+	}()
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	job.laeuft = false
+	job.am = time.Now()
+	if err != nil {
+		slog.Error("kostenvergleich gesamt", "error", err, "eeg_id", eeg.ID, "jahr", jahr)
+		job.fehler = true
+	} else {
+		am := job.am.UTC()
+		resp.BerechnetAm = &am
+		job.resp = &resp
+	}
+	close(job.fertig)
 }

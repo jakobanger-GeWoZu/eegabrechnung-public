@@ -52,7 +52,12 @@ type KostenvergleichHandler struct {
 	// Datenquelle „netzentgelte-at“ (kostenvergleich_netzentgelte.go); "" = abgeschaltet.
 	netzURL    string
 	netzClient *http.Client
+	// portalLimit: Berechnungen im Portal je Mitglied (jede rechnet bis zu 12 Probeläufe).
+	portalLimit interface{ Allow(string) bool }
 }
+
+// SetPortalLimit begrenzt die Berechnungen im Mitgliederportal je Mitglied.
+func (h *KostenvergleichHandler) SetPortalLimit(l interface{ Allow(string) bool }) { h.portalLimit = l }
 
 func NewKostenvergleichHandler(repo *repository.KostenvergleichRepository, eegRepo *repository.EEGRepository,
 	memberRepo *repository.MemberRepository, readingRepo *repository.ReadingRepository,
@@ -1274,6 +1279,10 @@ func (h *KostenvergleichHandler) PortalGet(w http.ResponseWriter, r *http.Reques
 	jahr, ok := kvJahr(r)
 	if !ok {
 		jsonError(w, "invalid jahr", http.StatusBadRequest)
+		return
+	}
+	if h.portalLimit != nil && !h.portalLimit.Allow(memberID.String()) {
+		jsonError(w, "Zu viele Berechnungen in kurzer Zeit. Bitte in einer Minute noch einmal versuchen.", http.StatusTooManyRequests)
 		return
 	}
 	resp, err := h.rechne(r.Context(), eeg, memberID, jahr, nil)
