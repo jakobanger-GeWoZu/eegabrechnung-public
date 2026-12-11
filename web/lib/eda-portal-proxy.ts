@@ -42,7 +42,10 @@ export async function edaPortalGlobalProxy(request: Request, pfad: string, metho
     body: body || undefined,
     cache: "no-store",
   });
-  return NextResponse.json(await res.json().catch(() => ({ error: "invalid response" })), {
+  const leer = res.status === 404
+    ? { error: "Das EDA-Portal ist an der API nicht eingeschaltet (EDA_PORTAL_ENABLED=true in der .env fehlt)." }
+    : { error: "invalid response" };
+  return NextResponse.json(await res.json().catch(() => leer), {
     status: res.status,
     headers: { "Cache-Control": "no-store" },
   });
