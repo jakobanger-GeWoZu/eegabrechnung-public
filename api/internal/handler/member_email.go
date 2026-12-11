@@ -262,7 +262,7 @@ func (h *MemberEmailHandler) SendCampaign(w http.ResponseWriter, r *http.Request
 	}
 
 	// Send emails asynchronously so the HTTP response returns immediately.
-	smtpCfg := invoice.SMTPConfig{Host: eeg.SMTPHost, From: eeg.SMTPFrom, Username: eeg.SMTPUser, Password: eeg.SMTPPassword}
+	smtpCfg := invoice.SMTPConfigFromEEG(eeg)
 	bonusLabel := formatEuro(eeg.ReferralBonusEur)
 	go func() {
 		sent := 0
@@ -403,11 +403,12 @@ func (h *MemberEmailHandler) buildHTMLEmail(smtpCfg invoice.SMTPConfig, fromName
 }
 
 // applyEmailPlaceholders replaces known {{placeholder}} tokens with member-specific values.
-// Supported: {{vorname}}, {{nachname}}, {{name}}, {{mitglieds_nr}}, {{eeg_name}}, {{email}},
+// Supported: {{titel}}, {{vorname}}, {{nachname}}, {{name}} (with title), {{mitglieds_nr}}, {{eeg_name}}, {{email}},
 // {{werbelink}} (member's personal referral link), {{werbecode}} (personal referral code), {{werbebonus_betrag}} (EEG's referral bonus amount).
 func applyEmailPlaceholders(s string, m domain.Member, eegName, referralLink, referralCode, bonusLabel string) string {
-	fullName := strings.TrimSpace(m.Name1 + " " + m.Name2)
+	fullName := m.FullName()
 	return strings.NewReplacer(
+		"{{titel}}", strings.TrimSpace(m.Titel),
 		"{{vorname}}", m.Name1,
 		"{{nachname}}", m.Name2,
 		"{{name}}", fullName,

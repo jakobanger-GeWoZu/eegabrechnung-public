@@ -2551,7 +2551,7 @@ info:
   description: Österreichische EEG (Energiegemeinschaft) Abrechnungsplattform — REST
     API
   license:
-    name: MIT
+    name: AGPL-3.0-only with Commons Clause
   termsOfService: http://swagger.io/terms/
   title: eegabrechnung API
   version: "1.0"

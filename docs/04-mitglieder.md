@@ -84,6 +84,7 @@ Wird die UID-Nummer eines Mitglieds nachträglich eingetragen oder entfernt, än
 | Feld | Zweck |
 |------|-------|
 | UID-Nummer | Reverse Charge auf Gutschriften (§ 19 UStG), erscheint auf Rechnung |
+| Titel | Akademischer Titel vor dem Namen (z. B. „Dr.“, „Dipl.-Ing. Mag.“). Steht in der Anschrift von Rechnung, Gutschrift und Storno, auf dem SEPA-Mandat, in der Anrede der Mails und im Platzhalter `{{name}}`; einzeln als `{{titel}}`. Nicht in SEPA-Dateien (Kontoinhaber) und Buchhaltungsexporten |
 | Beitrittsdatum | Beginn der Mitgliedschaft — wird bei Abrechnungsperioden berücksichtigt |
 | Austrittsdatum | Ende der Mitgliedschaft |
 | Status (`ACTIVE` / `INACTIVE`) | INACTIVE-Mitglieder werden bei Abrechnungsläufen übersprungen |
@@ -132,7 +133,7 @@ Aktuell ist in `eegabrechnung` nur das dynamische Aufteilungsmodell implementier
 
 Zu jedem Zählpunkt können interne **Notizen** hinterlegt werden — z.B. „Zähler wurde am 15.3. getauscht", „Netzbetreiber meldet Probleme", Kontaktperson beim NB. Die Notizen sind nur für den EEG-Administrator sichtbar und erscheinen auf der Mitglieds-Detailseite.
 
-Über `PUT /api/v1/eegs/{eegId}/members/{memberId}/meter-points/{mpId}` wird das Feld `notes` mitgeschickt.
+Über `PUT /api/v1/eegs/{eegId}/meter-points/{meterPointId}` wird das Feld `notes` mitgeschickt.
 
 ### Zählpunkt-Adresse (optional)
 

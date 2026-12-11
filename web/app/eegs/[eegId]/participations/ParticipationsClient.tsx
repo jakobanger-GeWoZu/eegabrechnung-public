@@ -1,7 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { type EEGMeterParticipation } from "@/lib/api";
+import { nextSort, sortItems, type SortDir, type SortValue } from "@/lib/sort";
+import { SortButton } from "@/components/sort-header";
+
+type ParticipationSortKey = "mitglied" | "zaehlpunkt" | "faktor" | "typ" | "ab" | "bis";
 
 interface MpInfo {
   memberName: string;
@@ -24,6 +28,21 @@ const SHARE_TYPE_LABELS: Record<string, string> = {
 
 export default function ParticipationsClient({ eegId, initialParticipations, mpToMember, allMeterPoints }: Props) {
   const [participations, setParticipations] = useState(initialParticipations);
+  const [sort, setSort] = useState<{ key: ParticipationSortKey; dir: SortDir }>({ key: "mitglied", dir: "asc" });
+  const sortedParticipations = useMemo(() => {
+    const value: Record<ParticipationSortKey, (p: EEGMeterParticipation) => SortValue> = {
+      mitglied: (p) => mpToMember[p.meter_point_id]?.memberName,
+      zaehlpunkt: (p) => mpToMember[p.meter_point_id]?.meterId || p.meter_point_id,
+      faktor: (p) => p.participation_factor,
+      typ: (p) => p.share_type,
+      ab: (p) => p.valid_from,
+      bis: (p) => p.valid_until || "",
+    };
+    return sortItems(participations, value[sort.key], sort.dir, value.mitglied, value.ab);
+  }, [participations, sort, mpToMember]);
+  const header = (key: ParticipationSortKey, label: string) => (
+    <SortButton label={label} active={sort.key === key} dir={sort.dir} onClick={() => setSort((s) => nextSort(s, key))} />
+  );
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -261,17 +280,17 @@ export default function ParticipationsClient({ eegId, initialParticipations, mpT
           <table className="w-full text-sm">
             <thead className="bg-slate-50 border-b border-slate-200">
               <tr>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">Mitglied / Zählpunkt</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">Faktor</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">Typ</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">Gültig ab</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">Gültig bis</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">{header("mitglied", "Mitglied")} / {header("zaehlpunkt", "Zählpunkt")}</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">{header("faktor", "Faktor")}</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">{header("typ", "Typ")}</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">{header("ab", "Gültig ab")}</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">{header("bis", "Gültig bis")}</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">Anmerkung</th>
                 <th className="px-4 py-3"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {participations.map((p) => {
+              {sortedParticipations.map((p) => {
                 const mp = mpToMember[p.meter_point_id];
                 return (
                   <tr key={p.id} className="hover:bg-slate-50">
@@ -281,8 +300,8 @@ export default function ParticipationsClient({ eegId, initialParticipations, mpT
                     </td>
                     <td className="px-4 py-3 font-mono text-slate-700">{p.participation_factor}%</td>
                     <td className="px-4 py-3 text-slate-600">{p.share_type}</td>
-                    <td className="px-4 py-3 text-slate-600">{p.valid_from.slice(0, 10)}</td>
-                    <td className="px-4 py-3 text-slate-600">{p.valid_until ? p.valid_until.slice(0, 10) : <span className="text-slate-400">offen</span>}</td>
+                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{p.valid_from.slice(0, 10)}</td>
+                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{p.valid_until ? p.valid_until.slice(0, 10) : <span className="text-slate-400">offen</span>}</td>
                     <td className="px-4 py-3 text-slate-500 text-xs">{p.notes || "—"}</td>
                     <td className="px-4 py-3">
                       <div className="flex gap-2 justify-end">
