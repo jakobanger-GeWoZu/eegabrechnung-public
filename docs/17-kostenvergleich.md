@@ -2,8 +2,8 @@
 
 Der Kostenvergleich zeigt je Mitglied und Kalenderjahr, Monat für Monat, was Lieferant, Netzbetreiber (inkl. Abgaben) und Energiegemeinschaft verrechnen *sollten*, und was ohne EEG angefallen wäre:
 
-- **Bezug:** ohne EEG kommt der gesamte Verbrauch vom Lieferanten und trägt das volle Netzentgelt. Mit EEG kommt der EEG-Anteil von der Gemeinschaft, mit reduziertem Netz-Arbeitspreis (RC_L 57 %, RC_R 28 %) und je nach Gemeinschaftstyp ohne Elektrizitätsabgabe bzw. Förderbeitrag.
-- **Einspeisung:** ohne EEG geht alles an den Abnehmer, mit EEG geht der Rest an den Abnehmer und der EEG-Anteil wird von der Gemeinschaft gutgeschrieben.
+- **Bezug:** ohne EEG kommt der gesamte Verbrauch vom Lieferanten und trägt das volle Netzentgelt. Mit EEG kommt der EEG-Anteil von der Gemeinschaft, mit reduziertem Netz-Arbeitspreis (Ermäßigung siehe „Hinweise zur Rechnung“) und je nach Gemeinschaftstyp ohne Elektrizitätsabgabe bzw. Förderbeitrag.
+- **Einspeisung:** ohne EEG geht alles an den Abnehmer, mit EEG geht der Rest an den Abnehmer und der EEG-Anteil wird von der Gemeinschaft gutgeschrieben. Beide Seiten werden mit derselben Umsatzsteuer gerechnet, nämlich der des Mitglieds als Verkäufer (wie auf der Gutschrift der EEG: pauschalierter Landwirt 13 %, mit UID 20 %, sonst 0 %). Die eingetragenen Einspeisetarife gelten als netto.
 
 Die EEG-Beträge stammen aus einem Probelauf der Abrechnung (wie „Offener Betrag“), die Mengen aus den Energiedaten. Das Ergebnis ist eine Schätzung, keine Rechnung.
 
@@ -26,11 +26,11 @@ Weil die Ersparnis stark vom Vergleichstarif abhängt, wird sie gegen bis zu dre
 
 | Variante | Bezug | Einspeisung |
 |----------|-------|-------------|
-| Örtlicher Landesversorger | Standardprodukt der Marke des Netzbetreibers | Einspeisetarif des Landesversorgers |
+| Örtlicher Landesversorger (nur mit E-Control-Werten für den eigenen Netzbereich) | günstigstes rechenbares Produkt der Marke des örtlichen Landesversorgers im eigenen Netzbereich – nicht unbedingt dessen Standardprodukt | Einspeisetarif dieser Marke |
 | Durchschnitt aller Angebote | Mittel aller rechenbaren Produkte | Mittel aller Einspeisetarife |
 | Günstigstes Angebot | billigstes rechenbares Produkt | höchste Einspeisevergütung |
 
-Hat ein Mitglied seinen eigenen Vertrag eingetragen, kommt „Ihr eigener Vertrag“ dazu. Die Spanne nennt den kleinsten und größten Vorteil über alle Varianten, die für jeden Monat Werte haben.
+Stammen die Werte nicht aus dem E-Control-Tarifkalkulator (von Hand eingetragen), heißt die Variante „Richtwert der EEG (laut Eingabe der Verwaltung)“. Gibt es für den Netzbereich des Mitglieds keine eigene Lieferantenzeile, wird mit der Zeile eines anderen Netzbereichs gerechnet; die Variante heißt dann „Ersatzwert aus einem anderen Netzbereich“, und ein Hinweis erscheint. Hat ein Mitglied seinen eigenen Vertrag eingetragen, kommt „Ihr eigener Vertrag“ dazu. Die Spanne nennt den kleinsten und größten Vorteil über alle Varianten, die für jeden Monat Werte haben.
 
 ## Referenzwerte
 
@@ -46,8 +46,8 @@ Die API lädt die Datenquelle alle 6 Stunden, nur bei eingeschaltetem Kostenverg
 - Je Netzbereich der EEG eine **Vorgabe** für Netzebene (Haushalte: 7) und Tarifart (automatisch: nicht leistungsgemessen, bei Netzebene 7 mit Übergangsregel, falls vorhanden).
 - **Netzebene je Zählpunkt**: Auf der Mitgliedsseite in der Karte „Kostenvergleich“ unter „Netzebene je Zählpunkt“ lässt sich für jeden Zählpunkt eine eigene Netzebene und Tarifart wählen (z. B. Gewerbebetrieb auf Netzebene 6). Dann erscheint in den Einstellungen ein eigener Abschnitt „Netzbereich …, Netzebene 6“ mit eigenen Meldungen und eigenen Referenzwerten. Gerechnet wird mit den Bezugs-Zählpunkten des Mitglieds; haben sie verschiedene Netzebenen, gilt der erste und der Kostenvergleich weist darauf hin. Solange für die Netzebene nichts übernommen ist, rechnet das Mitglied mit den allgemeinen Werten (mit Hinweis).
 - Der **Hauptnetzbereich** (bei lokalen und regionalen EEGs der einzige) schreibt in die allgemeinen Referenzwerte. Hat eine BEG oder P2P-Gemeinschaft Zählpunkte in mehreren Netzbereichen, bekommt jeder weitere Netzbereich eigene Referenzwert-Zeilen („Gilt für: Netzbereich …“). Jedes Mitglied wird mit dem Netzbereich seiner Zählpunkte gerechnet; Reihenfolge: Zeile für den Netzbetreiber, dann für den Netzbereich, dann allgemein.
-- Die Ermäßigung ergibt sich aus Gemeinschaftstyp und ECType (EEG lokal bzw. regional; GEA und BEG ohne).
-- **Abgaben** kommen aus derselben Quelle: Elektrizitätsabgabe (Haushalt bei Netzebene 7 nicht leistungsgemessen, sonst „sonstige“), Erneuerbaren-Förderbeitrag (Arbeit + Netzverlust) und Förderpauschale samt Förderbeitrag je Zählpunkt. Ein Förderbeitrag je kW wird nur angezeigt.
+- Die Ermäßigung ergibt sich aus Gemeinschaftstyp und ECType (EEG lokal bzw. regional; BEG ohne). Für GEA, P2P und EVA hat die Datenquelle noch keinen Wert; siehe „Hinweise zur Rechnung“.
+- **Abgaben** kommen aus derselben Quelle: Elektrizitätsabgabe (bei Netzebene 7 nicht leistungsgemessen zwei Sätze: Haushalt für Privatpersonen und „sonstige“ für alle anderen; sonst nur „sonstige“), Erneuerbaren-Förderbeitrag (Arbeit + Netzverlust) und Förderpauschale samt Förderbeitrag je Zählpunkt. Ein Förderbeitrag je kW wird nur angezeigt.
 
 Gibt es neue Werte ab einem Stichtag, erscheint dort und auf dem EEG-Dashboard eine Meldung mit „bisher“ und „neu“ und dem Link zur Verordnung:
 
@@ -90,7 +90,14 @@ Auf Knopfdruck („Vorschlag holen“) für die PLZ der EEG: Netzbetreiber, zwei
 ## Hinweise zur Rechnung
 
 - Bei `fee_billing_mode = per_invoice` sind die Fixgebühren im Probelauf je Monat überschätzt; die Antwort weist darauf hin.
-- Die Berechnung für die ganze EEG macht einen Probelauf je Monat für alle Mitglieder; je EEG läuft höchstens eine gleichzeitig.
+- **Ermäßigung des Netz-Arbeitspreises** für den EEG-Anteil: aus der übernommenen Zeile der Datenquelle (je Netzebene, z. B. regional NE 6/7 28 %, NE 4/5 64 % für 2026), sonst die Regel der Einstellungen. Ohne Wert aus der Datenquelle gilt für EEG auf Netzebene 6/7 lokal 57 %, regional 28 %. Der ermäßigte Arbeitspreis wird kaufmännisch auf 2 Nachkommastellen gerundet (wie in der Verordnung). **Noch nicht hinterlegt** ist die Ermäßigung für GEA, P2P und EVA sowie für EEG auf Netzebene 1–5 ohne Wert aus der Datenquelle: Diese Monate werden ohne Ermäßigung gerechnet, mit `*` markiert, und der Hinweis „Ermäßigung für diese Gemeinschaftsart noch nicht hinterlegt“ erscheint. Die Datenquelle kennt einen „Standortbereich“ (100 %, Entwurf 2027); er wird bewusst keinem Gemeinschaftstyp zugeordnet, solange die Rechtslage das nicht eindeutig sagt. BEG: keine Ermäßigung.
+- **Bekannte Grenze:** Eine in den Einstellungen eingetragene Ermäßigung gilt für alle Netzebenen gleich. Wer Mitglieder auf verschiedenen Netzebenen hat, übernimmt besser die Werte der Datenquelle je Netzebene oder trägt die Ermäßigung je Zeile ein.
+- **Elektrizitätsabgabe** nach Rolle des Mitglieds: Privatpersonen (Rolle „privat“ oder leer) zahlen den Haushaltssatz (2026: 0,1 ct/kWh), Unternehmen, Vereine und Gemeinden den allgemeinen Satz (2026: 0,82 ct/kWh). Bei Kleinunternehmern und pauschalierten Landwirten ist offen, ob Haushalt oder Betrieb; gerechnet wird mit dem allgemeinen Satz und einem Hinweis. Fehlt der allgemeine Satz in den Referenzwerten, gilt der eingetragene für alle (mit Hinweis).
+- **Fixkosten je Zählpunkt:** Netzpauschale, Förderpauschale und Grundgebühr des Lieferanten werden je Bezugs-Zählpunkt gerechnet. Reine Erzeuger zahlen sie im Vergleich nicht (sie fallen mit und ohne EEG gleich an). Gezählt werden die heute angemeldeten Bezugs-Zählpunkte, für das ganze Jahr (Vereinfachung).
+- **Quellen je Baustein:** Unter jedem Vergleich steht, woher Lieferant, Einspeisung, Netz und Marktwerte stammen (E-Control-Tarifkalkulator, Verordnung über die Datenquelle netzentgelte-at, von Hand). Durchschnitt, günstigstes Angebot und die Aufteilung in Arbeitspreis und Pauschale sind eigene Berechnungen und so gekennzeichnet. Der Hinweis auf E-Control samt Haftungsausschluss erscheint nur, wenn wirklich E-Control-Werte verwendet werden.
+- **Portal-Sperre:** Solange Lieferantenwerte aus der E-Control-Testumgebung stammen oder der eingetragene E-Control-Zugang nur für die Testumgebung gilt (und E-Control-Werte gespeichert sind), lässt sich der Portal-Tab nicht einschalten (409), und ein schon eingeschalteter Tab wird den Mitgliedern nicht gezeigt.
+- **Mitgliederportal:** Mitglieder sehen eigene, verständliche Hinweise statt der Hinweise für die Verwaltung. Je Mitglied sind höchstens 6 Berechnungen pro Minute möglich (sonst 429).
+- **Ganze EEG:** Die Berechnung macht einen Probelauf je Monat für alle Mitglieder und läuft im Hintergrund. Ist sie nach 20 Sekunden nicht fertig, antwortet die API mit 202 („läuft“), die Seite fragt alle 3 Sekunden nach. Das Ergebnis bleibt 30 Minuten zwischengespeichert (Anzeige „berechnet …“; „Neu berechnen“ = `neu=1`). Je EEG läuft höchstens eine Berechnung gleichzeitig (ein anderes Jahr → 409).
 
 ## API
 
