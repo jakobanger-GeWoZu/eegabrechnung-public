@@ -147,6 +147,8 @@ type PortalZaehlpunkt struct {
 	ECState    string // new, requested, accepted …
 	// Teilnehmer-Name (personenbezogen: nur anzeigen, nie protokollieren).
 	Teilnehmer string
+	// Teilnehmer-Daten, soweit das Portal sie liefert (für die Übernahme einer Gemeinschaft).
+	Person Teilnehmer
 	// Teilnahmefaktor-Verlauf (Prozent).
 	Faktoren []FaktorEintrag
 }
@@ -158,8 +160,25 @@ type FaktorEintrag struct {
 	Faktor float64 `json:"faktor"`
 }
 
-// Zaehlpunkte liest die Stammdaten der Gemeinschaft.
+// GemeinschaftStamm sind die Stammdaten einer Gemeinschaft laut Portal.
+type GemeinschaftStamm struct {
+	// Name der Gemeinschaft, falls das Portal einen liefert (sonst leer; das Feld „name“
+	// ist die RC-Nummer).
+	Name        string
+	Zaehlpunkte []PortalZaehlpunkt
+}
+
+// Zaehlpunkte liest die Zählpunkte aus den Stammdaten der Gemeinschaft.
 func (c *Client) Zaehlpunkte(ctx context.Context, portalID string) ([]PortalZaehlpunkt, error) {
+	st, err := c.Stammdaten(ctx, portalID)
+	if err != nil {
+		return nil, err
+	}
+	return st.Zaehlpunkte, nil
+}
+
+// Stammdaten liest Name und Zählpunkte der Gemeinschaft.
+func (c *Client) Stammdaten(ctx context.Context, portalID string) (*GemeinschaftStamm, error) {
 	if !PortalIDGueltig(portalID) {
 		return nil, ErrNichtGefunden
 	}
@@ -167,15 +186,18 @@ func (c *Client) Zaehlpunkte(ctx context.Context, portalID string) ([]PortalZaeh
 	if err := c.getJSON(ctx, c.APIBasis+fmt.Sprintf(pfadGemeinschaft, url.PathEscape(portalID)), &antwort); err != nil {
 		return nil, err
 	}
+	kopf := antwort
 	liste, ok := antwort["meterpoints"].([]any)
 	if !ok {
 		if d, ok2 := antwort["data"].(map[string]any); ok2 {
+			kopf = d
 			liste, ok = d["meterpoints"].([]any)
 		}
 	}
 	if !ok {
 		return nil, ErrPortalGeaendert
 	}
+	st := &GemeinschaftStamm{Name: gemeinschaftsName(kopf)}
 	out := make([]PortalZaehlpunkt, 0, len(liste))
 	for _, roh := range liste {
 		e, ok := roh.(map[string]any)
@@ -191,6 +213,7 @@ func (c *Client) Zaehlpunkte(ctx context.Context, portalID string) ([]PortalZaeh
 			p.Erzeuger = &b
 		}
 		p.Teilnehmer = teilnehmerName(e["participant"])
+		p.Person = teilnehmerDaten(e["participant"])
 		if h, ok := e["history"].([]any); ok {
 			for _, x := range h {
 				m, ok := x.(map[string]any)
@@ -210,7 +233,8 @@ func (c *Client) Zaehlpunkte(ctx context.Context, portalID string) ([]PortalZaeh
 		}
 		out = append(out, p)
 	}
-	return out, nil
+	st.Zaehlpunkte = out
+	return st, nil
 }
 
 // Nachricht ist ein Eintrag der Nachrichtenliste des Prozessmonitors.
@@ -482,6 +506,76 @@ func teilnehmerName(v any) string {
 			return name
 		}
 		return textFeld(t, "name", "displayName", "fullName")
+	}
+	return ""
+}
+
+// Teilnehmer sind die Daten eines Teilnehmers laut Portal. Der Aufbau des Objekts
+// „participant“ ist nicht belegt; gelesen werden übliche Feldnamen, auch in einem
+// verschachtelten „address“. Personenbezogen: nie protokollieren.
+type Teilnehmer struct {
+	Kennung  string // Kennung des Teilnehmers im Portal, falls vorhanden
+	Firma    string
+	Titel    string
+	Vorname  string
+	Nachname string
+	Email    string
+	Telefon  string
+	Strasse  string
+	Plz      string
+	Ort      string
+}
+
+// Leer meldet, ob gar nichts Brauchbares geliefert wurde.
+func (t Teilnehmer) Leer() bool {
+	return t.Firma == "" && t.Vorname == "" && t.Nachname == "" && t.Email == "" && t.Kennung == ""
+}
+
+func teilnehmerDaten(v any) Teilnehmer {
+	switch t := v.(type) {
+	case string:
+		return Teilnehmer{Nachname: strings.TrimSpace(t)}
+	case map[string]any:
+		p := Teilnehmer{
+			Kennung:  textFeld(t, "id", "participantId", "customerId", "customerNumber", "number"),
+			Firma:    textFeld(t, "companyName", "company", "organisation", "organization", "firmenname"),
+			Titel:    textFeld(t, "title", "academicTitle", "titel"),
+			Vorname:  textFeld(t, "firstName", "firstname", "givenName", "vorname"),
+			Nachname: textFeld(t, "lastName", "lastname", "familyName", "surname", "nachname"),
+			Email:    textFeld(t, "email", "mail", "emailAddress"),
+			Telefon:  textFeld(t, "phone", "phoneNumber", "telephone", "mobile", "telefon"),
+		}
+		if p.Firma == "" && p.Vorname == "" && p.Nachname == "" {
+			p.Nachname = textFeld(t, "name", "displayName", "fullName")
+		}
+		adr := t
+		for _, k := range []string{"address", "addressData", "adresse"} {
+			if m, ok := t[k].(map[string]any); ok {
+				adr = m
+				break
+			}
+		}
+		strasse := textFeld(adr, "street", "streetName", "strasse", "addressLine1")
+		if nr := textFeld(adr, "houseNumber", "streetNumber", "housenumber", "hausnummer"); nr != "" && strasse != "" {
+			strasse += " " + nr
+		}
+		p.Strasse = strasse
+		p.Plz = textFeld(adr, "zip", "zipCode", "postalCode", "postcode", "plz")
+		p.Ort = textFeld(adr, "city", "town", "place", "ort")
+		if !strings.Contains(p.Email, "@") {
+			p.Email = ""
+		}
+		return p
+	}
+	return Teilnehmer{}
+}
+
+// gemeinschaftsName sucht einen lesbaren Namen der Gemeinschaft (nicht die RC-Nummer).
+func gemeinschaftsName(m map[string]any) string {
+	for _, k := range []string{"title", "displayName", "communityName", "energyCommunityName", "fullName", "description", "label"} {
+		if v := textFeld(m, k); v != "" && len(v) <= 200 {
+			return v
+		}
 	}
 	return ""
 }

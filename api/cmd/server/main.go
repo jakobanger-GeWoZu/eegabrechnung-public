@@ -138,6 +138,7 @@ func main() {
 
 	// EDA-Portal-Abruf (Standard: aus, EDA_PORTAL_ENABLED=true schaltet ihn ein).
 	var edaPortalHandler *handler.EDAPortalHandler
+	var edaPortalUebernahme *handler.EDAPortalUebernahmeHandler
 	if os.Getenv("EDA_PORTAL_ENABLED") == "true" {
 		edaPortalRepo := repository.NewEDAPortalRepository(pool, encKey)
 		if n, err := edaPortalRepo.BeendeVerwaisteAbrufe(ctx); err != nil {
@@ -153,6 +154,7 @@ func main() {
 			Log:               log,
 		}
 		edaPortalHandler = handler.NewEDAPortalHandler(edaPortalRepo, eegRepo, meterPointRepo, edaPortalDienst)
+		edaPortalUebernahme = handler.NewEDAPortalUebernahmeHandler(edaPortalRepo, eegRepo, memberRepo, meterPointRepo, edaPortalDienst)
 		go edaPortalDienst.LaufeAutomatisch(ctx)
 		log.Info("eda portal fetch enabled")
 	}
@@ -387,6 +389,10 @@ func main() {
 			r.Post("/eegs/{eegID}/eda-portal/abrufe", edaPortalHandler.StarteAbruf)
 			r.Post("/eegs/{eegID}/eda-portal/abrufe/abbrechen", edaPortalHandler.AbbrechenAbruf)
 			r.Get("/eegs/{eegID}/eda-portal/abrufe/{abrufID}", edaPortalHandler.GetAbruf)
+			// Neue Gemeinschaft aus dem EDA-Portal übernehmen (nur Admins).
+			r.Get("/eda-portal", edaPortalUebernahme.Status)
+			r.Post("/eda-portal/uebernahme/vorschau", edaPortalUebernahme.Vorschau)
+			r.Post("/eda-portal/uebernahme", edaPortalUebernahme.Anlegen)
 		}
 		// Now-Cast: standardmäßig aus. Ohne NOWCAST_ENABLED=true gibt es diese
 		// Routen nicht (404), und die Web-Oberfläche blendet Tab und Felder aus.
