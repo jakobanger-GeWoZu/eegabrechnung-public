@@ -56,14 +56,15 @@ type portalNachricht struct {
 
 // scheinPortal ahmt die bestätigten Adressen des EDA-Portals nach.
 type scheinPortal struct {
-	mu             sync.Mutex
-	nachrichten    []portalNachricht // Reihenfolge wie im Portal: neueste zuerst
-	logins         int
-	payloadAbrufe  map[string]int
-	tokenUngueltig bool // nächster Datenaufruf antwortet 401
-	passwort       string
-	stoerungen     int    // so viele Nachrichten-Abrufe antworten 503
-	kaputtAb       string // ab dieser Nachricht antwortet der Abruf immer 503
+	mu              sync.Mutex
+	nachrichten     []portalNachricht // Reihenfolge wie im Portal: neueste zuerst
+	logins          int
+	payloadAbrufe   map[string]int
+	tokenUngueltig  bool // nächster Datenaufruf antwortet 401
+	passwort        string
+	stoerungen      int    // so viele Nachrichten-Abrufe antworten 503
+	kaputtAb        string // ab dieser Nachricht antwortet der Abruf immer 503
+	ohneLetzteSeite bool   // Liste ohne meta.last_page
 }
 
 func (p *scheinPortal) handler() http.Handler {
@@ -140,8 +141,13 @@ func (p *scheinPortal) handler() http.Handler {
 		if data == nil {
 			data = []map[string]any{}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "meta": map[string]any{
-			"current_page": seite, "last_page": letzte, "per_page": proSeite, "total": len(passend)}})
+		meta := map[string]any{"current_page": seite, "last_page": letzte, "per_page": proSeite, "total": len(passend)}
+		p.mu.Lock()
+		if p.ohneLetzteSeite {
+			delete(meta, "last_page")
+		}
+		p.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "meta": meta})
 	})
 	mux.HandleFunc("GET /api/pwa/processMonitor/energycommunities/{id}/messagesIn/payload/{msg}", func(w http.ResponseWriter, r *http.Request) {
 		if !auth(w, r) {
@@ -547,3 +553,26 @@ func TestAbrufSetztNachAbbruchFort(t *testing.T) {
 
 // heute: Eingangstag der Testnachrichten (Folgeabrufe fragen nur die letzten Tage ab).
 var heute = time.Now().In(wien).Format("2006-01-02")
+
+// Fehlt meta.last_page, darf der Abruf nicht still nur die erste Seite lesen.
+func TestAbrufOhneLetzteSeite(t *testing.T) {
+	ta := aufbau(t)
+	ta.portal.ohneLetzteSeite = true
+	xml := func(id string) string {
+		return crXML(id, zpBezug, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})
+	}
+	// Eine Nachricht: passt auf die erste Seite, total bestätigt die Vollständigkeit.
+	ta.portal.nachrichten = []portalNachricht{{"M1", zpBezug, heute + "T08:00:00.000000Z", xml("M1")}}
+	a := ta.lauf(t, nil)
+	if a.Status != "fertig" || a.Eingelesen != 1 {
+		t.Fatalf("eine Seite: %s %q eingelesen=%d", a.Status, a.Meldung, a.Eingelesen)
+	}
+	// Drei Nachrichten bei zwei je Seite: ohne Seitenzahl nicht erkennbar → Fehler.
+	ta.portal.nachrichten = append(ta.portal.nachrichten,
+		portalNachricht{"M2", zpBezug, heute + "T09:00:00.000000Z", xml("M2")},
+		portalNachricht{"M3", zpBezug, heute + "T10:00:00.000000Z", xml("M3")})
+	a = ta.lauf(t, nil)
+	if a.Status != "fehler" || a.Meldung != ErrPortalGeaendert.Error() {
+		t.Fatalf("mehrere Seiten ohne last_page: %s %q", a.Status, a.Meldung)
+	}
+}

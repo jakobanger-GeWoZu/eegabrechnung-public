@@ -301,11 +301,19 @@ func (c *Client) NachrichtenMitCode(ctx context.Context, portalID, code string, 
 		return nil, ErrPortalGeaendert
 	}
 	out := &NachrichtenSeite{Seite: seite}
+	gesamt, mitGesamt := zahl(antwort.Meta["total"])
+	if mitGesamt {
+		out.Gesamt = int(gesamt)
+	}
 	if v, ok := zahl(antwort.Meta["last_page"]); ok {
 		out.LetzteSeite = int(v)
-	}
-	if v, ok := zahl(antwort.Meta["total"]); ok {
-		out.Gesamt = int(v)
+	} else if mitGesamt && seite == 1 && len(antwort.Data) >= out.Gesamt {
+		// Ohne Seitenzahl, aber alles auf der ersten Seite: eindeutig vollständig.
+		out.LetzteSeite = 1
+	} else {
+		// Ohne Seitenzahl ließe sich nicht erkennen, ob weitere Seiten fehlen; still nur
+		// die erste Seite zu lesen hieße, Nachrichten zu übergehen.
+		return nil, ErrPortalGeaendert
 	}
 	for _, e := range antwort.Data {
 		if mc := textFeld(e, "messageCode"); mc != "" && mc != code {
