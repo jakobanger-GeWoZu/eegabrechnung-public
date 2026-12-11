@@ -320,7 +320,7 @@ func (h *EDAPortalUebernahmeHandler) Anlegen(w http.ResponseWriter, r *http.Requ
 	if !domain.AllowsMultiNetzbetreiber(v.Typ) {
 		eeg.EdaNetzbetreiberID = nbID
 	}
-	if err := h.eegRepo.Create(ctx, eeg); err != nil {
+	if err := h.eegRepo.Create(ctx, eeg, shareType); err != nil {
 		if msg, ok := eegUniqueViolationMessage(err); ok {
 			jsonError(w, msg, http.StatusConflict)
 			return
@@ -336,12 +336,6 @@ func (h *EDAPortalUebernahmeHandler) Anlegen(w http.ResponseWriter, r *http.Requ
 			slog.Error("eda portal takeover: cleanup failed", "eeg_id", eeg.ID, "error", derr)
 		}
 		jsonError(w, "Die Übernahme ist fehlgeschlagen ("+grund+"). Es wurde nichts angelegt.", http.StatusInternalServerError)
-	}
-	if shareType != "" {
-		if err := h.eegRepo.SetEdaShareType(ctx, eeg.ID, shareType); err != nil {
-			aufraeumen("Art der EEG", err)
-			return
-		}
 	}
 
 	type offen struct {
