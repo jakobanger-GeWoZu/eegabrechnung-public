@@ -60,3 +60,8 @@ test("Fortschritt in Abschnitten", () => {
   // 2 Abschnitte fertig, im dritten 50 von 100 → (2 + 0,5) / 4
   assert.equal(fortschrittAnteil(a), 0.625);
 });
+
+test("Fortschritt beim Nachholen offener Nachrichten", () => {
+  const a = { ...basis, nachrichten: 10, bekannt: 10, abschnitt: 2, abschnitte: 2, nachgeholt: 3 };
+  assert.match(fortschrittText(a), /3 ältere offene Nachrichten/);
+});

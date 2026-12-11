@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -64,7 +65,8 @@ type scheinPortal struct {
 	passwort        string
 	stoerungen      int    // so viele Nachrichten-Abrufe antworten 503
 	kaputtAb        string // ab dieser Nachricht antwortet der Abruf immer 503
-	ohneLetzteSeite bool   // Liste ohne meta.last_page
+	ohneLetzteSeite bool
+	fehlt           map[string]bool // Payload dieser Nachrichten antwortet 404   // Liste ohne meta.last_page
 }
 
 func (p *scheinPortal) handler() http.Handler {
@@ -164,8 +166,11 @@ func (p *scheinPortal) handler() http.Handler {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		p.mu.Lock()
+		weg := p.fehlt[r.PathValue("msg")]
+		p.mu.Unlock()
 		for _, n := range p.nachrichten {
-			if n.id == r.PathValue("msg") {
+			if n.id == r.PathValue("msg") && !weg {
 				w.Header().Set("Content-Type", "application/xml")
 				_, _ = w.Write([]byte(n.xml))
 				return
@@ -184,6 +189,19 @@ type speicherImSpeicher struct {
 	nachrichten map[string]repository.EDAPortalNachricht
 	versuche    map[string]int
 	zaehlpunkte map[string]uuid.UUID
+	// ab: „Registriert seit“ je Zählpunkt (fehlt = unbegrenzt).
+	ab         map[string]time.Time
+	stand      map[string]string    // Zählpunkt-Stand beim letzten Merken je Nachricht
+	bearbeitet map[string]time.Time // aktualisiert_am je Nachricht
+}
+
+// zpStand ahmt die Prüfsumme der Zählpunkt-Zeilen nach.
+func (s *speicherImSpeicher) zpStand(zp string) string {
+	id, ok := s.zaehlpunkte[zp]
+	if !ok {
+		return "-"
+	}
+	return id.String() + s.ab[zp].String()
 }
 
 func (s *speicherImSpeicher) Zugang(context.Context, uuid.UUID) (*repository.EDAPortalZugang, error) {
@@ -249,15 +267,50 @@ func (s *speicherImSpeicher) BekannteNachrichten(_ context.Context, _ uuid.UUID,
 	out := map[string]repository.EDAPortalNachrichtStand{}
 	for _, id := range ids {
 		if n, ok := s.nachrichten[id]; ok {
-			out[id] = repository.EDAPortalNachrichtStand{Status: n.Status, Versuche: s.versuche[id]}
+			out[id] = repository.EDAPortalNachrichtStand{Status: n.Status, Versuche: s.versuche[id],
+				Nachholen: (n.Status == "ohne_zaehlpunkt" || n.Status == "teilweise") && s.stand[id] != s.zpStand(n.Zaehlpunkt)}
 		}
 	}
 	return out, nil
 }
 func (s *speicherImSpeicher) MerkeNachricht(_ context.Context, _, _ uuid.UUID, n repository.EDAPortalNachricht) error {
+	if alt, ok := s.nachrichten[n.MessageID]; ok && n.Zaehlpunkt == "" {
+		n.Zaehlpunkt = alt.Zaehlpunkt
+	}
 	s.nachrichten[n.MessageID] = n
 	s.versuche[n.MessageID]++
+	s.stand[n.MessageID] = s.zpStand(n.Zaehlpunkt)
+	s.bearbeitet[n.MessageID] = time.Now()
 	return nil
+}
+func (s *speicherImSpeicher) OffeneNachrichten(_ context.Context, _ uuid.UUID, vor time.Time, maxV, limit int) ([]repository.EDAPortalNachricht, error) {
+	var out []repository.EDAPortalNachricht
+	for id, n := range s.nachrichten {
+		if !s.bearbeitet[id].Before(vor) {
+			continue
+		}
+		offen := (n.Status == "fehler" && s.versuche[id] < maxV) ||
+			((n.Status == "ohne_zaehlpunkt" || n.Status == "teilweise") && s.stand[id] != s.zpStand(n.Zaehlpunkt))
+		if offen {
+			n.Versuche = s.versuche[id]
+			out = append(out, n)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PortalErstellt.Before(*out[j].PortalErstellt) })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+func (s *speicherImSpeicher) NeuereNachricht(_ context.Context, _ uuid.UUID, zp, id string, erstellt, erster, letzter time.Time) (bool, error) {
+	for mid, n := range s.nachrichten {
+		if mid != id && n.Zaehlpunkt == zp && (n.Status == "eingelesen" || n.Status == "teilweise") &&
+			n.PortalErstellt != nil && n.PortalErstellt.After(erstellt) &&
+			n.ErsterWert != nil && !n.ErsterWert.After(letzter) && !n.LetzterWert.Before(erster) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 func (s *speicherImSpeicher) ZaehlpunktBekannt(_ context.Context, _ uuid.UUID, zp string) (bool, error) {
 	_, ok := s.zaehlpunkte[zp]
@@ -274,7 +327,9 @@ type testAufbau struct {
 	eeg      *domain.EEG
 	// geschrieben in Schreib-Reihenfolge
 	werte []domain.EnergyReading
-	mu    sync.Mutex
+	// je Schreibaufruf: nur strikt bessere Qualität ersetzen?
+	nurEchtBesser []bool
+	mu            sync.Mutex
 }
 
 func aufbau(t *testing.T) *testAufbau {
@@ -291,21 +346,25 @@ func aufbau(t *testing.T) *testAufbau {
 		nachrichten: map[string]repository.EDAPortalNachricht{},
 		versuche:    map[string]int{},
 		zaehlpunkte: map[string]uuid.UUID{zpBezug: uuid.New(), zpErzeuger: uuid.New()},
+		ab:          map[string]time.Time{},
+		stand:       map[string]string{},
+		bearbeitet:  map[string]time.Time{},
 	}
 	ta.dienst = &Dienst{
 		Speicher: ta.speicher,
 		EEG:      func(context.Context, uuid.UUID) (*domain.EEG, error) { return ta.eeg, nil },
-		ZaehlpunktZurZeit: func(_ context.Context, _ uuid.UUID, zp string, _ time.Time) (*domain.MeterPoint, error) {
+		ZaehlpunktZurZeit: func(_ context.Context, _ uuid.UUID, zp string, ts time.Time) (*domain.MeterPoint, error) {
 			id, ok := ta.speicher.zaehlpunkte[zp]
-			if !ok {
+			if !ok || ts.Before(ta.speicher.ab[zp]) {
 				return nil, errors.New("not found")
 			}
 			return &domain.MeterPoint{ID: id, Zaehlpunkt: zp}, nil
 		},
-		Schreibe: func(_ context.Context, r []domain.EnergyReading) (int, error) {
+		Schreibe: func(_ context.Context, r []domain.EnergyReading, nurEchtBesser bool) (int, error) {
 			ta.mu.Lock()
 			defer ta.mu.Unlock()
 			ta.werte = append(ta.werte, r...)
+			ta.nurEchtBesser = append(ta.nurEchtBesser, nurEchtBesser)
 			return len(r), nil
 		},
 		NeuerClient: func(email, pw string) *Client {
@@ -582,5 +641,94 @@ func TestAbrufPasswortUnlesbar(t *testing.T) {
 	ta.speicher.zugang.Passwort, ta.speicher.zugang.PasswortGesetzt, ta.speicher.zugang.PasswortUnlesbar = "", false, true
 	if _, err := ta.dienst.Starte(context.Background(), ta.eeg.ID, "manuell", nil, nil); !errors.Is(err, ErrPasswortUnlesbar) {
 		t.Fatalf("erwartet ErrPasswortUnlesbar, bekommen %v", err)
+	}
+}
+
+// Offene Nachrichten werden über ihre ID nachgeholt, auch wenn sie nicht mehr im
+// Abrufzeitraum liegen — sobald sich der Zählpunkt in der Plattform ändert.
+func TestAbrufHoltOffeneNachrichtenAusserhalbDesZeitraums(t *testing.T) {
+	ta := aufbau(t)
+	alt := "2026-11-10T06:00:00Z"
+	ta.portal.nachrichten = []portalNachricht{{"M1", zpFremd, alt, crXML("M1", zpFremd, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})}}
+	a := ta.lauf(t, nil)
+	if a.OhneZaehlpunkt != 1 || ta.portal.payloadAbrufe["M1"] != 0 {
+		t.Fatalf("erster Abruf: %+v", a)
+	}
+	ab := time.Now().In(wien)
+	vonHeute := time.Date(ab.Year(), ab.Month(), ab.Day(), 0, 0, 0, 0, time.UTC)
+
+	// Ohne Änderung am Zählpunkt: nichts nachzuholen, kein Aufruf beim Portal.
+	b := ta.lauf(t, &vonHeute)
+	if b.Nachgeholt != 0 || ta.portal.payloadAbrufe["M1"] != 0 {
+		t.Fatalf("ohne Änderung: %+v", b)
+	}
+
+	// Zählpunkt angelegt: Die Nachricht liegt außerhalb des Zeitraums und wird trotzdem geholt.
+	ta.speicher.zaehlpunkte[zpFremd] = uuid.New()
+	c := ta.lauf(t, &vonHeute)
+	if c.Status != "fertig" || c.Nachgeholt != 1 || c.Eingelesen != 1 || ta.portal.payloadAbrufe["M1"] != 1 {
+		t.Fatalf("nachgeholt: %+v, Abrufe %d", c, ta.portal.payloadAbrufe["M1"])
+	}
+	if ta.speicher.nachrichten["M1"].Status != "eingelesen" {
+		t.Fatalf("Status %q", ta.speicher.nachrichten["M1"].Status)
+	}
+	// Danach ist nichts mehr offen.
+	d := ta.lauf(t, &vonHeute)
+	if d.Nachgeholt != 0 || ta.portal.payloadAbrufe["M1"] != 1 {
+		t.Fatalf("erneut geholt: %+v", d)
+	}
+}
+
+// Eine nur teilweise zuordenbare Nachricht gilt nicht als vollständig eingelesen: Nach der
+// Korrektur von „Registriert seit“ wird sie nachgeholt.
+func TestAbrufTeilweiseZuordenbar(t *testing.T) {
+	ta := aufbau(t)
+	// Erste Viertelstunde 23:00 UTC, zweite 23:15 UTC: angemeldet erst ab 23:10.
+	ta.speicher.ab[zpBezug] = time.Date(2026, 11, 9, 23, 10, 0, 0, time.UTC)
+	ta.portal.nachrichten = []portalNachricht{{"M1", zpBezug, "2026-11-10T06:00:00Z", crXML("M1", zpBezug, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 2}})}}
+	a := ta.lauf(t, nil)
+	if a.Eingelesen != 1 || len(ta.werte) != 1 || len(a.ZaehlpunkteFehlen) != 1 {
+		t.Fatalf("teilweise: %+v, Werte %d", a, len(ta.werte))
+	}
+	if st := ta.speicher.nachrichten["M1"].Status; st != "teilweise" {
+		t.Fatalf("Status %q, erwartet teilweise", st)
+	}
+	// Ohne Änderung kein neuer Versuch.
+	b := ta.lauf(t, nil)
+	if ta.portal.payloadAbrufe["M1"] != 1 || b.Nachgeholt != 0 {
+		t.Fatalf("ohne Änderung erneut geholt: %+v", b)
+	}
+	// „Registriert seit“ korrigiert: nachgeholt, jetzt vollständig (außerhalb des Zeitraums).
+	ta.speicher.ab[zpBezug] = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	n := time.Now().In(wien)
+	vonHeute := time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, time.UTC)
+	c := ta.lauf(t, &vonHeute)
+	if c.Nachgeholt != 1 || ta.portal.payloadAbrufe["M1"] != 2 || ta.speicher.nachrichten["M1"].Status != "eingelesen" {
+		t.Fatalf("nach Korrektur: %+v, Status %q", c, ta.speicher.nachrichten["M1"].Status)
+	}
+	if len(ta.werte) != 3 {
+		t.Fatalf("Werte nach Korrektur: %d, erwartet 1+2", len(ta.werte))
+	}
+}
+
+// Eine ältere Nachricht, die erst nach einem Fehler eingelesen wird, ersetzt die Werte einer
+// später erstellten, schon eingelesenen Nachricht bei gleicher Qualität nicht.
+func TestAbrufAeltereNachrichtUeberschreibtNichtNeuere(t *testing.T) {
+	ta := aufbau(t)
+	ta.portal.fehlt = map[string]bool{"M1": true}
+	ta.portal.nachrichten = []portalNachricht{
+		{"M2", zpBezug, heute + "T07:00:00Z", crXML("M2", zpBezug, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {5, 5}})},
+		{"M1", zpBezug, heute + "T06:00:00Z", crXML("M1", zpBezug, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})},
+	}
+	a := ta.lauf(t, nil)
+	if a.Fehlerhaft != 1 || a.Eingelesen != 1 || len(ta.nurEchtBesser) != 1 || ta.nurEchtBesser[0] {
+		t.Fatalf("erster Abruf: %+v %v", a, ta.nurEchtBesser)
+	}
+	ta.portal.mu.Lock()
+	ta.portal.fehlt = nil
+	ta.portal.mu.Unlock()
+	b := ta.lauf(t, nil)
+	if b.Eingelesen != 1 || len(ta.nurEchtBesser) != 2 || !ta.nurEchtBesser[1] {
+		t.Fatalf("ältere Nachricht muss nur Lücken füllen: %+v %v", b, ta.nurEchtBesser)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lutzerb/eegabrechnung/internal/db"
+	"github.com/lutzerb/eegabrechnung/internal/domain"
 )
 
 // Fortschritt je Abschnitt und Fortsetzen nach einem Abbruch gegen eine echte Datenbank.
@@ -128,5 +129,166 @@ func TestEDAPortalZugangPasswortUnlesbar(t *testing.T) {
 	}
 	if z.Passwort != "" || z.PasswortGesetzt || !z.PasswortUnlesbar || z.Email != email {
 		t.Fatalf("unlesbar: %+v", z)
+	}
+}
+
+// Qualitätsregel des Portal-Abrufs: Gleich gute Werte ersetzt nur der normale Modus,
+// bessere immer, schlechtere nie; nurEchtBesser füllt bei Gleichstand nur Lücken.
+func TestUpsertBessereQualitaet(t *testing.T) {
+	pool, eeg := edaPortalTestEEG(t)
+	ctx := context.Background()
+	var member, mp uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO members (eeg_id, mitglieds_nr, name1, email) VALUES ($1, 'T1', 'Test', '') RETURNING id`, eeg).Scan(&member); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO meter_points (member_id, eeg_id, zaehlpunkt, energierichtung) VALUES ($1, $2, 'AT0020000000000000000000020089835', 'CONSUMPTION') RETURNING id`, member, eeg).Scan(&mp); err != nil {
+		t.Fatal(err)
+	}
+	r := NewReadingRepository(pool)
+	t0 := time.Date(2026, 11, 9, 23, 0, 0, 0, time.UTC)
+	wert := func(ts time.Time, kwh float64, q string) domain.EnergyReading {
+		return domain.EnergyReading{MeterPointID: mp, Ts: ts, WhTotal: kwh, Source: "eda", Quality: q}
+	}
+	lies := func(ts time.Time) (float64, string) {
+		var v float64
+		var q string
+		if err := pool.QueryRow(ctx, `SELECT wh_total, quality FROM energy_readings WHERE meter_point_id = $1 AND ts = $2`, mp, ts).Scan(&v, &q); err != nil {
+			t.Fatal(err)
+		}
+		return v, q
+	}
+	schreibe := func(nurEchtBesser bool, rs ...domain.EnergyReading) int {
+		n, err := r.UpsertBessereQualitaet(ctx, rs, nurEchtBesser)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := schreibe(false, wert(t0, 1, "L2")); n != 1 {
+		t.Fatalf("neu: %d", n)
+	}
+	// Gleiche Qualität, normaler Modus: neuer Wert gewinnt.
+	schreibe(false, wert(t0, 2, "L2"))
+	if v, _ := lies(t0); v != 2 {
+		t.Fatalf("Gleichstand normal: %v", v)
+	}
+	// Gleiche Qualität, nurEchtBesser: bleibt, aber eine Lücke wird gefüllt.
+	if n := schreibe(true, wert(t0, 3, "L2"), wert(t0.Add(15*time.Minute), 4, "L2")); n != 1 {
+		t.Fatalf("nurEchtBesser geschrieben: %d, erwartet 1 (nur die Lücke)", n)
+	}
+	if v, _ := lies(t0); v != 2 {
+		t.Fatalf("Gleichstand nurEchtBesser: %v", v)
+	}
+	if v, _ := lies(t0.Add(15 * time.Minute)); v != 4 {
+		t.Fatalf("Lücke: %v", v)
+	}
+	// Schlechtere Qualität (L3) ersetzt nie.
+	schreibe(false, wert(t0, 9, "L3"))
+	if v, q := lies(t0); v != 2 || q != "L2" {
+		t.Fatalf("L3: %v %s", v, q)
+	}
+	// Bessere Qualität ersetzt auch mit nurEchtBesser.
+	schreibe(true, wert(t0, 5, "L1"))
+	if v, q := lies(t0); v != 5 || q != "L1" {
+		t.Fatalf("L1: %v %s", v, q)
+	}
+}
+
+// Offene Nachrichten: erneut nur, wenn sich die Zählpunkt-Zeilen geändert haben; ältere
+// Nachrichten erkennen eine später erstellte, schon eingelesene.
+func TestEDAPortalOffeneNachrichten(t *testing.T) {
+	pool, eeg := edaPortalTestEEG(t)
+	ctx := context.Background()
+	r := NewEDAPortalRepository(pool, make([]byte, 32))
+	zp := "AT0020000000000000000000020089835"
+	a, err := r.StarteAbruf(ctx, eeg, "manuell", nil, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	erstellt := time.Date(2026, 11, 10, 6, 0, 0, 0, time.UTC)
+	if err := r.MerkeNachricht(ctx, eeg, a.ID, EDAPortalNachricht{MessageID: "M1", Zaehlpunkt: zp, PortalErstellt: &erstellt, Status: "ohne_zaehlpunkt"}); err != nil {
+		t.Fatal(err)
+	}
+	spaeter := time.Now().Add(time.Second)
+	offen := func() []EDAPortalNachricht {
+		o, err := r.OffeneNachrichten(ctx, eeg, spaeter, 3, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	if o := offen(); len(o) != 0 {
+		t.Fatalf("ohne Änderung offen: %+v", o)
+	}
+	if st, _ := r.BekannteNachrichten(ctx, eeg, []string{"M1"}); st["M1"].Nachholen {
+		t.Fatal("ohne Änderung Nachholen")
+	}
+	// Zählpunkt angelegt → offen.
+	var member, mp uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO members (eeg_id, mitglieds_nr, name1, email) VALUES ($1, 'T1', 'Test', '') RETURNING id`, eeg).Scan(&member); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO meter_points (member_id, eeg_id, zaehlpunkt, energierichtung, registriert_seit) VALUES ($1, $2, $3, 'CONSUMPTION', '2026-11-15') RETURNING id`, member, eeg, zp).Scan(&mp); err != nil {
+		t.Fatal(err)
+	}
+	if o := offen(); len(o) != 1 || o[0].MessageID != "M1" || o[0].Versuche != 1 {
+		t.Fatalf("nach Anlegen: %+v", o)
+	}
+	if st, _ := r.BekannteNachrichten(ctx, eeg, []string{"M1"}); !st["M1"].Nachholen {
+		t.Fatal("nach Anlegen kein Nachholen")
+	}
+	// Erneut versucht, wieder nicht passend (Registriert seit zu spät): Stand festgehalten.
+	if err := r.MerkeNachricht(ctx, eeg, a.ID, EDAPortalNachricht{MessageID: "M1", Zaehlpunkt: zp, PortalErstellt: &erstellt, Status: "teilweise"}); err != nil {
+		t.Fatal(err)
+	}
+	spaeter = time.Now().Add(time.Second)
+	if o := offen(); len(o) != 0 {
+		t.Fatalf("nach Versuch offen: %+v", o)
+	}
+	// Registriert seit korrigiert → wieder offen.
+	if _, err := pool.Exec(ctx, `UPDATE meter_points SET registriert_seit = '2026-11-01' WHERE id = $1`, mp); err != nil {
+		t.Fatal(err)
+	}
+	if o := offen(); len(o) != 1 {
+		t.Fatalf("nach Korrektur: %+v", o)
+	}
+	// In diesem Abruf schon bearbeitet (aktualisiert nach `vor`) → nicht noch einmal.
+	if o, _ := r.OffeneNachrichten(ctx, eeg, erstellt, 3, 100); len(o) != 0 {
+		t.Fatalf("schon bearbeitet: %+v", o)
+	}
+	// Fehlerhafte: bis maxVersuche.
+	if err := r.MerkeNachricht(ctx, eeg, a.ID, EDAPortalNachricht{MessageID: "F1", PortalErstellt: &erstellt, Status: "fehler"}); err != nil {
+		t.Fatal(err)
+	}
+	spaeter = time.Now().Add(time.Second)
+	if o, _ := r.OffeneNachrichten(ctx, eeg, spaeter, 1, 100); len(o) != 1 {
+		t.Fatalf("fehler über maxVersuche: %+v", o) // nur M1
+	}
+	if o, _ := r.OffeneNachrichten(ctx, eeg, spaeter, 2, 100); len(o) != 2 {
+		t.Fatalf("fehler unter maxVersuche: %+v", o)
+	}
+
+	// Neuere Nachricht: M2 später erstellt, eingelesen für 10.11.
+	neu := erstellt.Add(time.Hour)
+	w1, w2 := time.Date(2026, 11, 9, 23, 0, 0, 0, time.UTC), time.Date(2026, 11, 10, 22, 45, 0, 0, time.UTC)
+	if err := r.MerkeNachricht(ctx, eeg, a.ID, EDAPortalNachricht{MessageID: "M2", Zaehlpunkt: zp, PortalErstellt: &neu, Status: "eingelesen", ErsterWert: &w1, LetzterWert: &w2}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		erstellt, von, bis time.Time
+		want               bool
+	}{
+		{erstellt, w1, w1.Add(time.Hour), true},                       // älter, überschneidet
+		{neu.Add(time.Hour), w1, w2, false},                           // selbst neuer
+		{erstellt, w2.Add(time.Hour), w2.Add(2 * time.Hour), false},   // kein Überschneiden
+		{erstellt, w1.Add(-2 * time.Hour), w1.Add(-time.Hour), false}, // davor
+	} {
+		got, err := r.NeuereNachricht(ctx, eeg, zp, "M1", c.erstellt, c.von, c.bis)
+		if err != nil || got != c.want {
+			t.Errorf("NeuereNachricht(%v, %v–%v) = %v %v, erwartet %v", c.erstellt, c.von, c.bis, got, err, c.want)
+		}
+	}
+	if got, _ := r.NeuereNachricht(ctx, eeg, zp, "M2", erstellt, w1, w2); got {
+		t.Error("eigene Nachricht zählt nicht")
 	}
 }
