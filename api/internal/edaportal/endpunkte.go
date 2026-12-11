@@ -57,9 +57,13 @@ const (
 	MaxXMLBytes = 16 << 20
 	// Höchstens so viele Seiten der Nachrichtenliste je Abruf (50 Einträge je Seite).
 	MaxSeiten = 2000
+	// MaxSeiten gilt je Abschnitt (Kalendermonat), siehe abruf.go.
 	// UserAgent: erkennbar, ohne Mailadresse oder Rechnernamen.
 	UserAgent = "eegabrechnung (EDA-Portal-Abruf)"
 )
+
+// Wartezeiten vor erneuten Versuchen bei einer Störung des Portals (zusammen gut 2 Minuten).
+var Wartezeiten = []time.Duration{5 * time.Second, 30 * time.Second, 90 * time.Second}
 
 // FruehesterTag: Das Portal hält das laufende Jahr und zwei Vorjahre, frühestens ab
 // 01.01.2024. Im Prozessmonitor wurden Nachrichten ab Mai 2026 gesehen; wie lange sie

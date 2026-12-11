@@ -35,6 +35,12 @@ export interface EdaPortalAbruf {
   letzter_tag?: string;
   zaehlpunkte_fehlen: string[];
   meldung: string;
+  /** Abschnitte (Kalendermonate nach Eingang); 0 bei älteren Abrufen. */
+  abschnitt?: number;
+  abschnitte?: number;
+  abschnitt_nachrichten?: number;
+  /** Bis zu diesem Tag ist alles bearbeitet; ein neuer Abruf setzt dort fort. */
+  fertig_bis?: string;
 }
 
 export interface EdaPortalStand {
@@ -99,17 +105,26 @@ export function zahl(n: number): string {
 /** Fortschritt eines laufenden Abrufs als Satz. */
 export function fortschrittText(a: EdaPortalAbruf): string {
   const erledigt = a.bekannt + a.eingelesen + a.ohne_zaehlpunkt + a.uebersprungen + a.fehlerhaft;
+  const teil = (a.abschnitte ?? 0) > 1 ? `Abschnitt ${zahl(a.abschnitt ?? 0)} von ${zahl(a.abschnitte ?? 0)}: ` : "";
   if (a.nachrichten === 0 || erledigt === 0) {
+    if (teil) return `${teil}Liste der Nachrichten wird gelesen (${zahl(a.nachrichten)} Nachrichten bisher) …`;
     return a.seiten > 0
       ? `Liste der Nachrichten wird gelesen (Seite ${zahl(a.seiten)}, ${zahl(a.nachrichten)} Nachrichten) …`
       : "Anmeldung beim EDA-Portal …";
   }
-  return `${zahl(erledigt)} von ${zahl(a.nachrichten)} Nachrichten bearbeitet, ${zahl(a.eingelesen)} neu eingelesen …`;
+  return `${teil}${zahl(erledigt)} von ${zahl(a.nachrichten)} Nachrichten bearbeitet, ${zahl(a.eingelesen)} neu eingelesen …`;
 }
 
 /** Anteil 0..1 für den Fortschrittsbalken (null = unbestimmt). */
 export function fortschrittAnteil(a: EdaPortalAbruf): number | null {
   const erledigt = a.bekannt + a.eingelesen + a.ohne_zaehlpunkt + a.uebersprungen + a.fehlerhaft;
+  const gesamt = a.abschnitte ?? 0;
+  if (gesamt > 0 && (a.abschnitt ?? 0) > 0) {
+    // Frühere Abschnitte sind fertig; im aktuellen fehlen noch nachrichten − erledigt.
+    const imAbschnitt = a.abschnitt_nachrichten ?? 0;
+    const teil = imAbschnitt > 0 ? Math.max(0, Math.min(1, 1 - (a.nachrichten - erledigt) / imAbschnitt)) : 0;
+    return Math.min(1, ((a.abschnitt ?? 1) - 1 + teil) / gesamt);
+  }
   if (a.nachrichten === 0 || erledigt === 0) return null;
   return Math.min(1, erledigt / a.nachrichten);
 }
