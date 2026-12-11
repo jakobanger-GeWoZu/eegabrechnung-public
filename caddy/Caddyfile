@@ -1,20 +1,55 @@
 # EEG Abrechnung — Caddy reverse proxy config
 # Usage: set EEG_DOMAIN to your public hostname, e.g. eeg.example.at
 # Default: localhost (for local dev)
+#
+# Alles geht an das Next.js-Frontend. Der Browser spricht nie direkt mit der Go-API:
+# Auch alle Pfade unter /api/ sind Next.js-Routen (web/app/api/, darunter die Anmeldung
+# unter /api/auth/), die serverseitig über das interne Netz an die API weiterreichen.
+# Die Go-API (Port 8080) und der EDA-Worker (Port 8081, interne Endpunkte ohne Anmeldung)
+# bleiben deshalb bewusst nicht öffentlich erreichbar. PONTON X/P liefert nichts an den
+# Worker aus; der Worker holt eingehende Nachrichten selbst beim Messenger ab.
+# Die Service-API ist ein eigener Container und wird hier nicht veröffentlicht.
+#
+# Rate-Limits je Besucher: Die API zählt nur dann je Besucher, wenn sie mit
+# TRUST_PROXY_IP_HEADERS=true läuft (sonst teilen sich alle Aufrufe über das Web-Frontend
+# eine gemeinsame Grenze). Mit dieser Einstellung darf der Web-Container nur noch über
+# Caddy erreichbar sein: Der in docker-compose.yaml veröffentlichte Port 3001 muss dann per
+# Firewall gesperrt oder auf 127.0.0.1 gebunden werden. Wer Port 3001 direkt erreicht, kann
+# CF-Connecting-IP oder X-Real-IP selbst setzen (web/lib/client-ip.ts liest CF-Connecting-IP
+# zuerst) und so die Grenzen umgehen.
+#
+# Nicht über Caddy erreichbar: die Schnittstelle für ein externes App-Backend
+# (/api/v1/app-backend/*, liegt in der Go-API) und die Service-API (/api/v1/service). Wer sie
+# von außerhalb des Docker-Netzes braucht, ergänzt eine eigene Route, z. B. auf einem eigenen
+# Hostnamen (Beispiel unten, auskommentiert).
+#
+# PONTON X/P: Der ponton-listener (Profil ponton-listener) belegt standardmäßig selbst Port
+# 443 des Hosts, ebenso Caddy; beide zusammen starten so nicht. Abhilfe: dem Listener eine
+# eigene IP-Adresse oder einen anderen Port geben (PONTON_LISTENER_PORT in .env) oder statt
+# des Listeners den eingebauten Empfang des Messengers nutzen (Port 4443, siehe
+# docs/11-eda.md). Caddy leitet AS4-Nachrichten nicht weiter; der Listener terminiert TLS mit
+# seinem eigenen Zertifikat.
 
 {$EEG_DOMAIN:localhost} {
-    # Serve the Next.js frontend
-    handle /* {
-        reverse_proxy eegabrechnung-web:3000
-    }
-
-    # Proxy API calls to the Go backend
-    handle /api/* {
-        reverse_proxy eegabrechnung-api:8080
-    }
-
-    # EDA inbound webhook (Ponton XP pushes here)
-    handle /eda/inbound {
-        reverse_proxy eegabrechnung-eda-worker:8081
-    }
+	reverse_proxy eegabrechnung-web:3000 {
+		# Besucher-Adresse für die Rate-Limits (web/lib/client-ip.ts) selbst setzen und vom
+		# Besucher mitgeschickte Werte verwerfen, sonst ließen sich die Limits umgehen.
+		header_up X-Real-IP {remote_host}
+		header_up -CF-Connecting-IP
+	}
 }
+
+# Beispiel: App-Backend-Schnittstelle der Go-API auf einem eigenen Hostnamen veröffentlichen.
+# Nur /api/v1/app-backend/* freigeben, nicht die ganze API.
+#
+# {$APP_BACKEND_DOMAIN:app-backend.localhost} {
+# 	handle /api/v1/app-backend/* {
+# 		reverse_proxy eegabrechnung-api:8080 {
+# 			header_up X-Real-IP {remote_host}
+# 			header_up -CF-Connecting-IP
+# 		}
+# 	}
+# 	handle {
+# 		respond 404
+# 	}
+# }

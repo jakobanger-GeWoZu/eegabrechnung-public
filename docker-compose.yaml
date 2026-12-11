@@ -181,7 +181,9 @@ services:
       context: ./api
       dockerfile: Dockerfile.worker
     ports:
-      - "8082:8081"   # Worker HTTP API (poll-now endpoint)
+      # Nur lokal: Der Worker hat Endpunkte ohne Anmeldung (/eda/poll-now, /eda/resend-*).
+      # Die Integrationstests rufen ihn vom Host aus über localhost:8082 auf.
+      - "127.0.0.1:8082:8081"   # Worker HTTP API (poll-now endpoint)
     environment:
       DATABASE_URL: "postgres://${POSTGRES_USER:-eegabrechnung}:${POSTGRES_PASSWORD:-eegabrechnung}@eegabrechnung-postgres:5432/${POSTGRES_DB:-eegabrechnung}?sslmode=disable"
       CREDENTIAL_ENCRYPTION_KEY: "${CREDENTIAL_ENCRYPTION_KEY:?CREDENTIAL_ENCRYPTION_KEY must be set}"
@@ -352,7 +354,6 @@ services:
       EEG_DOMAIN: "${EEG_DOMAIN:-localhost}"
     depends_on:
       - eegabrechnung-web
-      - eegabrechnung-api
     profiles:
       - caddy
 

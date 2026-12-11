@@ -384,7 +384,7 @@ Bei größeren Updates lohnt sich ein kurzer Blick in die Commit-History (`git l
 | `eda` | produktiver EDA-Worker |
 | `ponton` | PONTON X/P Messenger mit eigener Datenbank |
 | `ponton-listener` | separater PONTON-Listener (optional, zusätzlich zu `ponton`) |
-| `caddy` | Reverse Proxy mit TLS |
+| `caddy` | Reverse Proxy mit TLS; leitet alles an das Web-Frontend weiter, API und EDA-Worker bleiben intern |
 | `cloudflare` | Cloudflare Tunnel (kein offener Port nötig) |
 | `test` | Integrations-Teststack mit Mailpit und FILE-Worker |
 | `demo` | Demo-Reset-Job |
@@ -398,6 +398,13 @@ docker compose --profile caddy up -d
 docker compose --profile cloudflare up -d
 docker compose --profile test up -d
 ```
+
+Hinweise zum Profil `caddy` (Einzelheiten in `caddy/Caddyfile`):
+
+- Damit die Rate-Limits je Besucher zählen, braucht die API `TRUST_PROXY_IP_HEADERS=true`. Dann darf Port 3001 des Web-Containers nicht mehr öffentlich erreichbar sein (Firewall oder Bindung an `127.0.0.1`), sonst kann jeder die Besucher-Adresse selbst vorgeben und die Grenzen umgehen.
+- Die Schnittstelle für ein externes App-Backend (`/api/v1/app-backend/*`) und die Service-API laufen nicht über Caddy. Wer sie von außerhalb des Docker-Netzes braucht, ergänzt eine eigene Route; ein auskommentiertes Beispiel steht im Caddyfile.
+- Der PONTON-Listener (Profil `ponton-listener`) belegt wie Caddy Port 443 des Hosts. Beide zusammen brauchen getrennte Adressen oder Ports (`PONTON_LISTENER_PORT`), oder man nutzt statt des Listeners den eingebauten Empfang des Messengers.
+- Der EDA-Worker des Profils `test` ist nur unter `127.0.0.1:8082` erreichbar; der produktive Worker veröffentlicht keinen Port.
 
 ## Dokumentation
 
