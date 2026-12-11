@@ -198,3 +198,35 @@ func TestVarianteSetztBisherigenTarifFort(t *testing.T) {
 		t.Fatalf("genauer Treffer muss gewinnen: %+v", p[0])
 	}
 }
+
+// Elektrizitätsabgabe 2026 wie in der Datenquelle: Haushalt 0,1 ct (§ 7 Abs. 16 Z 1),
+// sonstige 0,82 ct (Z 2); ab 2027 Regelsatz 1,5 ct ohne Variante.
+func TestElAbgabeHaushaltUndNichtHaushalt(t *testing.T) {
+	st := testStand()
+	q := Quelle{Titel: "ElAbgG", Fundstelle: "§ 7", URL: "https://example.org/e"}
+	st.Abgaben = []Abgabe{
+		{ID: "ea-haushalt-2026", Art: "elektrizitaetsabgabe", Wert: 0.1, Einheit: "ct_kwh", Variante: "haushalt", GueltigAb: "2026-01-01", GueltigBis: s("2026-12-31"), Status: "in_kraft", Quelle: q},
+		{ID: "ea-sonstige-2026", Art: "elektrizitaetsabgabe", Wert: 0.82, Einheit: "ct_kwh", Variante: "sonstige", GueltigAb: "2026-01-01", GueltigBis: s("2026-12-31"), Status: "in_kraft", Quelle: q},
+		{ID: "ea-regel", Art: "elektrizitaetsabgabe", Wert: 1.5, Einheit: "ct_kwh", GueltigAb: "2027-01-01", Status: "in_kraft", Quelle: q},
+	}
+	p := Pakete(st, Auswahl{Netzbereich: "niederoesterreich", Netzebene: 7, Tarifart: "nicht_leistungsgemessen|uebergang"}, "lokal")
+	if len(p) != 2 {
+		t.Fatalf("want 2 Pakete, got %d", len(p))
+	}
+	if *p[0].ElAbgabeCtKwh != 0.1 || p[0].ElAbgabeNichtHaushaltCtKwh == nil || *p[0].ElAbgabeNichtHaushaltCtKwh != 0.82 {
+		t.Errorf("2026 Haushaltstarif: %+v / %+v", p[0].ElAbgabeCtKwh, p[0].ElAbgabeNichtHaushaltCtKwh)
+	}
+	if *p[1].ElAbgabeCtKwh != 1.5 || p[1].ElAbgabeNichtHaushaltCtKwh != nil {
+		t.Errorf("2027 Regelsatz für alle: %+v / %+v", p[1].ElAbgabeCtKwh, p[1].ElAbgabeNichtHaushaltCtKwh)
+	}
+	// Leistungsgemessen: schon der Satz für sonstige Lieferungen, kein zweiter Satz.
+	l := Pakete(st, Auswahl{Netzbereich: "niederoesterreich", Netzebene: 7, Tarifart: "leistungsgemessen_bis_10kw"}, "lokal")
+	for _, x := range l {
+		if x.GueltigAb == "2027-01-01" {
+			continue
+		}
+		if x.ElAbgabeCtKwh == nil || *x.ElAbgabeCtKwh != 0.82 || x.ElAbgabeNichtHaushaltCtKwh != nil {
+			t.Errorf("leistungsgemessen %s: %+v", x.GueltigAb, x)
+		}
+	}
+}

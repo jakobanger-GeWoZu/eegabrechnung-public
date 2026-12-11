@@ -132,12 +132,13 @@ func (r *KostenvergleichRepository) SetNetzEntscheidung(ctx context.Context, eeg
 // NetzWerte sind die Werte, die „Übernehmen“ in eine bestehende Zeile schreibt.
 // Abgaben (nil) bleiben unverändert, wenn die Datenquelle für den Tag keinen Wert nennt.
 type NetzWerte struct {
-	Arbeit, Verlust, Fix float64
-	Reduktion            *float64
-	ElAbgabe             *float64
-	Foerderbeitrag       *float64
-	Foerderpauschale     *float64
-	Herkunft             string
+	Arbeit, Verlust, Fix  float64
+	Reduktion             *float64
+	ElAbgabe              *float64
+	ElAbgabeNichtHaushalt float64 // nur mit ElAbgabe geschrieben; 0 = gleicher Satz für alle
+	Foerderbeitrag        *float64
+	Foerderpauschale      *float64
+	Herkunft              string
 }
 
 // SetNetzWerte ersetzt nur Netzwerte und Abgaben einer bestehenden Zeile (Übernahme aus der Datenquelle).
@@ -145,9 +146,10 @@ func (r *KostenvergleichRepository) SetNetzWerte(ctx context.Context, id uuid.UU
 	_, err := r.db.Exec(ctx, `UPDATE kostenvergleich_tarife SET netz_arbeit_ct_kwh = $2, netz_verlust_ct_kwh = $3,
 		netz_fix_eur_jahr = $4, netz_reduktion_pct = $5, netz_quelle = $6,
 		elektrizitaetsabgabe_ct_kwh = COALESCE($7, elektrizitaetsabgabe_ct_kwh),
+		elektrizitaetsabgabe_nicht_haushalt_ct_kwh = CASE WHEN $7::numeric IS NULL THEN elektrizitaetsabgabe_nicht_haushalt_ct_kwh ELSE $10 END,
 		foerderbeitrag_ct_kwh = COALESCE($8, foerderbeitrag_ct_kwh),
 		foerderpauschale_eur_jahr = COALESCE($9, foerderpauschale_eur_jahr), updated_at = now() WHERE id = $1`,
-		id, w.Arbeit, w.Verlust, w.Fix, w.Reduktion, w.Herkunft, w.ElAbgabe, w.Foerderbeitrag, w.Foerderpauschale)
+		id, w.Arbeit, w.Verlust, w.Fix, w.Reduktion, w.Herkunft, w.ElAbgabe, w.Foerderbeitrag, w.Foerderpauschale, w.ElAbgabeNichtHaushalt)
 	if err != nil {
 		return fmt.Errorf("set netz werte: %w", err)
 	}

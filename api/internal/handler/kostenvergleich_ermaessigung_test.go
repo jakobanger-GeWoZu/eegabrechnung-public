@@ -40,3 +40,27 @@ func TestErmaessigungFuer(t *testing.T) {
 		t.Errorf("Hinweis GEA: %q", h)
 	}
 }
+
+func TestElAbgabeJeRolle(t *testing.T) {
+	for rolle, want := range map[string]struct {
+		satz   float64
+		unklar bool
+	}{
+		"privat": {0.1, false}, "": {0.1, false},
+		"unternehmen": {0.82, false}, "verein": {0.82, false}, "gemeinde_bga": {0.82, false}, "gemeinde_hoheitlich": {0.82, false},
+		"kleinunternehmer": {0.82, true}, "landwirt_pauschaliert": {0.82, true},
+	} {
+		h, u := kvHaushalt(rolle)
+		tr := kostenvergleich.Tarif{ElAbgabeCtKwh: 0.1, ElAbgabeNichtHaushaltCtKwh: 0.82}
+		elAbgabeFuerMitglied(&tr, h)
+		if tr.ElAbgabeCtKwh != want.satz || u != want.unklar {
+			t.Errorf("%q: Satz %v unklar %v, want %v %v", rolle, tr.ElAbgabeCtKwh, u, want.satz, want.unklar)
+		}
+	}
+	// Ohne eigenen Satz bleibt der eine Satz für alle.
+	tr := kostenvergleich.Tarif{ElAbgabeCtKwh: 1.5}
+	elAbgabeFuerMitglied(&tr, false)
+	if tr.ElAbgabeCtKwh != 1.5 {
+		t.Errorf("Regelsatz geändert: %v", tr.ElAbgabeCtKwh)
+	}
+}

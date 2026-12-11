@@ -256,6 +256,10 @@ type Paket struct {
 	ReduktionPct     *float64 `json:"netz_reduktion_pct"`
 	// Abgaben (nil = die Datenquelle nennt für diesen Tag keinen Wert).
 	ElAbgabeCtKwh       *float64 `json:"elektrizitaetsabgabe_ct_kwh"`
+	// ElAbgabeNichtHaushaltCtKwh: Satz für Mitglieder, die keine Haushalte sind, wenn er für
+	// diese Tarifart vom Satz oben abweicht (Netzebene 7, nicht leistungsgemessen: oben der
+	// Haushaltssatz nach § 7 Abs. 16 Z 1, hier der Satz nach Z 2). nil = gleicher Satz.
+	ElAbgabeNichtHaushaltCtKwh *float64 `json:"elektrizitaetsabgabe_nicht_haushalt_ct_kwh,omitempty"`
 	FoerderbeitragCtKwh *float64 `json:"foerderbeitrag_ct_kwh"`     // Arbeit + Netzverlust
 	FoerderpauschaleEur *float64 `json:"foerderpauschale_eur_jahr"` // Förderpauschale + Förderbeitrag je Zählpunkt
 	// Förderbeitrag als Leistungspreis (€/kW und Jahr): nur Hinweis, Leistung je Mitglied fehlt.
@@ -333,17 +337,28 @@ func passtEbene(liste []int, ebene int) bool {
 func abgabePasst(e Abgabe, ebene int, messart string) bool {
 	switch e.Art {
 	case "elektrizitaetsabgabe":
-		if e.Variante == "" {
-			return true
-		}
-		haushalt := ebene == 7 && messart == "nicht_leistungsgemessen"
-		return e.Variante == "haushalt" && haushalt || e.Variante == "sonstige" && !haushalt
+		return elAbgabePasst(e, haushaltsTarif(ebene, messart))
 	case "foerderpauschale":
 		return e.Netzebene == ebene || ebene <= 3 && e.Netzebene == 3
 	default:
 		ok := e.Netzebene == ebene || ebene == 2 && e.Netzebene == 1
 		return ok && (e.Messart == "" || strings.HasPrefix(messart, e.Messart))
 	}
+}
+
+// haushaltsTarif: Tarifart, auf der der Haushaltssatz der Elektrizitätsabgabe in Frage kommt
+// (Netzebene 7, nicht leistungsgemessen). Ob er gilt, hängt dann noch vom Mitglied ab.
+func haushaltsTarif(ebene int, messart string) bool {
+	return ebene == 7 && messart == "nicht_leistungsgemessen"
+}
+
+// elAbgabePasst: Eintrag ohne Variante gilt für alle, „haushalt“ nur für Haushalte,
+// „sonstige“ für alle anderen.
+func elAbgabePasst(e Abgabe, haushalt bool) bool {
+	if e.Variante == "" {
+		return true
+	}
+	return e.Variante == "haushalt" && haushalt || e.Variante == "sonstige" && !haushalt
 }
 
 // Pakete bildet je Stichtag, an dem sich für die Auswahl etwas ändert, einen Vorschlag
@@ -375,8 +390,13 @@ func Pakete(st Stand, a Auswahl, gemeinschaft string) []Paket {
 			}
 			komp[e.Art] = append(komp[e.Art], eintrag{id: e.ID, ab: e.GueltigAb, bis: e.GueltigBis, status: e.Status, quelle: e.Quelle, anmerkung: anm, abg: e})
 		}
+		// Auf einer Haushalts-Tarifart zusätzlich der Satz für Mitglieder, die keine Haushalte sind.
+		if e.Art == "elektrizitaetsabgabe" && haushaltsTarif(a.Netzebene, messart) && e.Variante != "" && elAbgabePasst(*e, false) {
+			komp["elektrizitaetsabgabe_nicht_haushalt"] = append(komp["elektrizitaetsabgabe_nicht_haushalt"],
+				eintrag{id: e.ID, ab: e.GueltigAb, bis: e.GueltigBis, status: e.Status, quelle: e.Quelle, anmerkung: e.Anmerkung, abg: e})
+		}
 	}
-	reihenfolge := []string{"netz", "reduktion", "elektrizitaetsabgabe", "foerderbeitrag_arbeit", "foerderbeitrag_netzverlust",
+	reihenfolge := []string{"netz", "reduktion", "elektrizitaetsabgabe", "elektrizitaetsabgabe_nicht_haushalt", "foerderbeitrag_arbeit", "foerderbeitrag_netzverlust",
 		"foerderbeitrag_leistung", "foerderpauschale"}
 
 	tage := map[string]bool{}
@@ -445,6 +465,8 @@ func Pakete(st Stand, a Auswahl, gemeinschaft string) []Paket {
 				switch name {
 				case "elektrizitaetsabgabe":
 					p.ElAbgabeCtKwh = &w
+				case "elektrizitaetsabgabe_nicht_haushalt":
+					p.ElAbgabeNichtHaushaltCtKwh = &w
 				case "foerderbeitrag_arbeit", "foerderbeitrag_netzverlust":
 					plus(&p.FoerderbeitragCtKwh, w)
 				case "foerderpauschale":
@@ -457,6 +479,9 @@ func Pakete(st Stand, a Auswahl, gemeinschaft string) []Paket {
 					}
 				}
 			}
+		}
+		if p.ElAbgabeNichtHaushaltCtKwh != nil && (p.ElAbgabeCtKwh == nil || *p.ElAbgabeNichtHaushaltCtKwh == *p.ElAbgabeCtKwh) {
+			p.ElAbgabeNichtHaushaltCtKwh = nil // ohne Haushaltssatz bzw. gleicher Satz: kein eigener Wert
 		}
 		p.Fingerprint = fingerprint(a, gemeinschaft, p)
 		out = append(out, p)
@@ -476,6 +501,9 @@ func fingerprint(a Auswahl, gemeinschaft string, p Paket) string {
 	s := strings.Join([]string{a.Netzbereich, fmt.Sprint(a.Netzebene), a.Tarifart, gemeinschaft, p.GueltigAb, p.Status,
 		f(p.NetzArbeitCtKwh), f(p.NetzVerlustCtKwh), f(p.PauschaleEurJahr), f(p.LeistungCtKw), f(p.ReduktionPct),
 		f(p.ElAbgabeCtKwh), f(p.FoerderbeitragCtKwh), f(p.FoerderpauschaleEur), f(p.FoerderLeistungEurKw)}, "\x1f")
+	if p.ElAbgabeNichtHaushaltCtKwh != nil {
+		s += "\x1fnh" + f(p.ElAbgabeNichtHaushaltCtKwh)
+	}
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])[:24]
 }

@@ -278,6 +278,29 @@ func ermaessigungFuer(basis kostenvergleich.Regeln, zeile *float64, ausEinstellu
 	return r
 }
 
+// kvHaushalt: ob für ein Mitglied der Haushaltssatz der Elektrizitätsabgabe gilt
+// (§ 7 Abs. 16 Z 1 ElAbgG: Lieferung an natürliche Personen für den Haushalt). Privat (und
+// ohne Angabe, Standard „privat“) = Haushalt; Unternehmen, Verein und Gemeinde = kein
+// Haushalt; Kleinunternehmer, pauschalierte Landwirte und Unbekanntes = unklar (natürliche
+// Person möglich, Verbrauch aber oft betrieblich), dann allgemeiner Satz mit Hinweis.
+func kvHaushalt(rolle string) (haushalt, unklar bool) {
+	switch rolle {
+	case "", "privat":
+		return true, false
+	case "unternehmen", "verein", "gemeinde_bga", "gemeinde_hoheitlich":
+		return false, false
+	}
+	return false, true
+}
+
+// elAbgabeFuerMitglied setzt für Nicht-Haushalte den Satz für Nicht-Haushalte ein, wenn die
+// Zeile einen eigenen nennt.
+func elAbgabeFuerMitglied(t *kostenvergleich.Tarif, haushalt bool) {
+	if !haushalt && t.ElAbgabeNichtHaushaltCtKwh > 0 {
+		t.ElAbgabeCtKwh = t.ElAbgabeNichtHaushaltCtKwh
+	}
+}
+
 // kvHinweisErmaessigungOffen: Hinweis für die Verwaltung, wenn Monate ohne hinterlegte
 // Ermäßigung gerechnet sind.
 func kvHinweisErmaessigungOffen(gemeinschaftTyp string, ebene int) string {
@@ -373,10 +396,13 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	bezugZPs := nk.bezugZaehlpunkte(memberID)
 	// Umsatzsteuer auf die Einspeisung: dieselbe Regel wie auf der EEG-Gutschrift.
 	einspUSt := invoice.GenerationVATPct(member)
+	// Elektrizitätsabgabe: Haushaltssatz nur für Haushalte (natürliche Personen).
+	haushalt, rolleUnklar := kvHaushalt(member.BusinessRole)
+	elUnklar, elNurEinSatz := false, false
 
 	richtwertFehlt, einspeiseFehlt, netzFehlt, ermOffen := false, false, false, false
 	var letzteRegeln *kostenvergleich.Regeln // Regeln des neuesten gerechneten Monats (Anzeige)
-	ermaessigungen := []float64{} // je Monat verwendete Ermäßigung, ohne Doppelte
+	ermaessigungen := []float64{}            // je Monat verwendete Ermäßigung, ohne Doppelte
 	varSumme := map[string]kostenvergleich.Ergebnis{}
 	varFehlt := map[string]bool{}
 	for m := time.Date(von.Year(), von.Month(), 1, 0, 0, 0, 0, loc); !m.After(bis); m = m.AddDate(0, 1, 0) {
@@ -472,6 +498,12 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 			t.EinspeiseCtKwh = *vertrag.EinspeiseCtKwh
 		}
 		t.EinspeiseUStPct = einspUSt
+		if !haushalt && t.ElAbgabeNichtHaushaltCtKwh > 0 {
+			elUnklar = elUnklar || rolleUnklar
+		} else if !haushalt && t.ElAbgabeCtKwh > 0 && (tz.Quelle == "manuell" || tz.NetzQuelle == "manuell") {
+			elNurEinSatz = true
+		}
+		elAbgabeFuerMitglied(&t, haushalt)
 		km.Ergebnis = kostenvergleich.Runde(kostenvergleich.Rechne(mg, t, regeln, eegBetr))
 		km.Gerechnet = true
 		for _, d := range kvVariantenDefs {
@@ -483,6 +515,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 			tv := tz.Tarif
 			tv.LieferantCtKwh, tv.LieferantGrundEur, tv.EinspeiseCtKwh = ct, grund, einsp
 			tv.EinspeiseUStPct = einspUSt
+			elAbgabeFuerMitglied(&tv, haushalt)
 			varSumme[d.key] = kostenvergleich.Addiere(varSumme[d.key], kostenvergleich.Runde(kostenvergleich.Rechne(mg, tv, regeln, eegBetr)))
 		}
 		id := tz.ID
@@ -541,6 +574,14 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	}
 	if ermOffen {
 		resp.Hinweise = append(resp.Hinweise, kvHinweisErmaessigungOffen(eeg.GemeinschaftTyp, mnetz.Ebene))
+	}
+	if elUnklar {
+		resp.Hinweise = append(resp.Hinweise, "Elektrizitätsabgabe: Ob für die Rolle „"+member.BusinessRole+"“ der Haushaltssatz gilt "+
+			"(nur Lieferungen an natürliche Personen für den Haushalt), ist nicht eindeutig. Gerechnet mit dem allgemeinen Satz.")
+	}
+	if elNurEinSatz {
+		resp.Hinweise = append(resp.Hinweise, "Elektrizitätsabgabe: Die eigenen Werte nennen nur einen Satz. Ist es der Haushaltssatz, "+
+			"gilt er nicht für dieses Mitglied; den Satz für Nicht-Haushalte in den eigenen Werten ergänzen (Einstellungen › Kostenvergleich › Netz und Abgaben).")
 	}
 	if len(ermaessigungen) > 1 {
 		txt := make([]string, len(ermaessigungen))
@@ -808,6 +849,7 @@ func teilZeile(alt *repository.KVTarifZeile, neu repository.KVTarifZeile, nur st
 	case "netz":
 		t.NetzArbeitCtKwh, t.NetzVerlustCtKwh, t.NetzFixEurJahr = n.NetzArbeitCtKwh, n.NetzVerlustCtKwh, n.NetzFixEurJahr
 		t.ElAbgabeCtKwh, t.FoerderbeitragCtKwh, t.FoerderpauschaleEur = n.ElAbgabeCtKwh, n.FoerderbeitragCtKwh, n.FoerderpauschaleEur
+		t.ElAbgabeNichtHaushaltCtKwh = n.ElAbgabeNichtHaushaltCtKwh
 		t.WeitereCtKwh, t.WeitereEurJahr, t.SonstigeAbgabenPct, t.UStPct = n.WeitereCtKwh, n.WeitereEurJahr, n.SonstigeAbgabenPct, n.UStPct
 		z.NetzReduktionPct = neu.NetzReduktionPct
 		if alt != nil && alt.Quelle != "manuell" {
@@ -818,7 +860,7 @@ func teilZeile(alt *repository.KVTarifZeile, neu repository.KVTarifZeile, nur st
 }
 
 func pruefeTarif(t kostenvergleich.Tarif) bool {
-	for _, v := range []float64{t.LieferantCtKwh, t.NetzArbeitCtKwh, t.NetzVerlustCtKwh, t.ElAbgabeCtKwh, t.FoerderbeitragCtKwh, t.EinspeiseCtKwh, t.WeitereCtKwh,
+	for _, v := range []float64{t.LieferantCtKwh, t.NetzArbeitCtKwh, t.NetzVerlustCtKwh, t.ElAbgabeCtKwh, t.ElAbgabeNichtHaushaltCtKwh, t.FoerderbeitragCtKwh, t.EinspeiseCtKwh, t.WeitereCtKwh,
 		t.MarktMinCtKwh, t.MarktAvgCtKwh, t.MarktEinspMaxCtKwh, t.MarktEinspAvgCtKwh} {
 		if v < 0 || v > 200 || math.IsNaN(v) {
 			return false

@@ -84,16 +84,18 @@ type kvNetzQuelle struct {
 }
 
 type kvNetzWerte struct {
-	TarifID             *uuid.UUID `json:"tarif_id,omitempty"`
-	GueltigAb           string     `json:"gueltig_ab,omitempty"`
-	Netzbereich         string     `json:"netzbereich"` // Zeile für diesen Netzbereich ('' = allgemeine Zeile)
-	NetzArbeitCtKwh     float64    `json:"netz_arbeit_ct_kwh"`
-	NetzVerlustCtKwh    float64    `json:"netz_verlust_ct_kwh"`
-	NetzFixEurJahr      float64    `json:"netz_fix_eur_jahr"`
-	ReduktionPct        float64    `json:"netz_reduktion_pct"`
-	ElAbgabeCtKwh       float64    `json:"elektrizitaetsabgabe_ct_kwh"`
-	FoerderbeitragCtKwh float64    `json:"foerderbeitrag_ct_kwh"`
-	FoerderpauschaleEur float64    `json:"foerderpauschale_eur_jahr"`
+	TarifID          *uuid.UUID `json:"tarif_id,omitempty"`
+	GueltigAb        string     `json:"gueltig_ab,omitempty"`
+	Netzbereich      string     `json:"netzbereich"` // Zeile für diesen Netzbereich ('' = allgemeine Zeile)
+	NetzArbeitCtKwh  float64    `json:"netz_arbeit_ct_kwh"`
+	NetzVerlustCtKwh float64    `json:"netz_verlust_ct_kwh"`
+	NetzFixEurJahr   float64    `json:"netz_fix_eur_jahr"`
+	ReduktionPct     float64    `json:"netz_reduktion_pct"`
+	ElAbgabeCtKwh    float64    `json:"elektrizitaetsabgabe_ct_kwh"`
+	// ElAbgabeNichtHaushaltCtKwh: Satz für Mitglieder, die keine Haushalte sind (0 = gleicher Satz).
+	ElAbgabeNichtHaushaltCtKwh float64 `json:"elektrizitaetsabgabe_nicht_haushalt_ct_kwh"`
+	FoerderbeitragCtKwh        float64 `json:"foerderbeitrag_ct_kwh"`
+	FoerderpauschaleEur        float64 `json:"foerderpauschale_eur_jahr"`
 }
 
 type kvNetzPaket struct {
@@ -196,6 +198,9 @@ func netzVorlage(p netzentgelte.Paket, basis, lief *repository.KVTarifZeile) (ko
 		hinweise = append(hinweise, "Fixe Netzkosten (Pauschale): für diesen Tag kein Wert in der Datenquelle, 0 eingesetzt. Bitte prüfen.")
 	}
 	fehlt := []string{}
+	if p.ElAbgabeNichtHaushaltCtKwh != nil {
+		t.ElAbgabeNichtHaushaltCtKwh = *p.ElAbgabeNichtHaushaltCtKwh
+	}
 	if p.ElAbgabeCtKwh != nil {
 		t.ElAbgabeCtKwh = *p.ElAbgabeCtKwh
 	} else {
@@ -485,7 +490,8 @@ func (h *KostenvergleichHandler) fuellePakete(nb *kvNetzBereich, d netzentgelte.
 			t := basis.Tarif
 			kp.Bisher = &kvNetzWerte{TarifID: &id, GueltigAb: basis.GueltigAb, Netzbereich: basis.Netzbereich,
 				NetzArbeitCtKwh: t.NetzArbeitCtKwh, NetzVerlustCtKwh: t.NetzVerlustCtKwh, NetzFixEurJahr: t.NetzFixEurJahr, ReduktionPct: red,
-				ElAbgabeCtKwh: t.ElAbgabeCtKwh, FoerderbeitragCtKwh: t.FoerderbeitragCtKwh, FoerderpauschaleEur: t.FoerderpauschaleEur}
+				ElAbgabeCtKwh: t.ElAbgabeCtKwh, ElAbgabeNichtHaushaltCtKwh: t.ElAbgabeNichtHaushaltCtKwh,
+				FoerderbeitragCtKwh: t.FoerderbeitragCtKwh, FoerderpauschaleEur: t.FoerderpauschaleEur}
 		}
 		lief := lieferZeileFuer(tarife, scope, p.GueltigAb)
 		if lief != nil {
@@ -539,7 +545,8 @@ func netzGleich(p netzentgelte.Paket, b *kvNetzWerte) bool {
 	gleich := func(v *float64, w float64) bool { return v == nil || nahe(*v, w) }
 	return gleich(p.NetzArbeitCtKwh, b.NetzArbeitCtKwh) && gleich(p.NetzVerlustCtKwh, b.NetzVerlustCtKwh) &&
 		gleich(p.PauschaleEurJahr, b.NetzFixEurJahr) && gleich(p.ReduktionPct, b.ReduktionPct) &&
-		gleich(p.ElAbgabeCtKwh, b.ElAbgabeCtKwh) && gleich(p.FoerderbeitragCtKwh, b.FoerderbeitragCtKwh) &&
+		gleich(p.ElAbgabeCtKwh, b.ElAbgabeCtKwh) && gleich(p.ElAbgabeNichtHaushaltCtKwh, b.ElAbgabeNichtHaushaltCtKwh) &&
+		gleich(p.FoerderbeitragCtKwh, b.FoerderbeitragCtKwh) &&
 		gleich(p.FoerderpauschaleEur, b.FoerderpauschaleEur)
 }
 
@@ -757,7 +764,7 @@ func (h *KostenvergleichHandler) PostNetzUebernehmen(w http.ResponseWriter, r *h
 	if gleich != nil {
 		err = h.repo.SetNetzWerte(r.Context(), gleich.ID, repository.NetzWerte{
 			Arbeit: p.Vorlage.NetzArbeitCtKwh, Verlust: p.Vorlage.NetzVerlustCtKwh, Fix: p.Vorlage.NetzFixEurJahr, Reduktion: p.VorlageReduktion,
-			ElAbgabe: &p.Vorlage.ElAbgabeCtKwh, Foerderbeitrag: &p.Vorlage.FoerderbeitragCtKwh, Foerderpauschale: &p.Vorlage.FoerderpauschaleEur, Herkunft: herkunft})
+			ElAbgabe: &p.Vorlage.ElAbgabeCtKwh, ElAbgabeNichtHaushalt: p.Vorlage.ElAbgabeNichtHaushaltCtKwh, Foerderbeitrag: &p.Vorlage.FoerderbeitragCtKwh, Foerderpauschale: &p.Vorlage.FoerderpauschaleEur, Herkunft: herkunft})
 	} else {
 		v := p.Vorlage
 		v.LieferantCtKwh, v.LieferantGrundEur, v.EinspeiseCtKwh = 0, 0, 0

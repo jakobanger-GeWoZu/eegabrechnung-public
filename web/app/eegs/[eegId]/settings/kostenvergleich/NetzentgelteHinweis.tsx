@@ -13,13 +13,13 @@ export interface NetzPaket {
   fingerprint: string; gueltig_ab: string; status: "in_kraft" | "entwurf";
   netz_arbeit_ct_kwh: number | null; netz_verlust_ct_kwh: number | null; pauschale_eur_jahr: number | null;
   leistungspreis_ct_kw: number | null; leistungspreis_zeitraum?: string; netz_reduktion_pct: number | null;
-  elektrizitaetsabgabe_ct_kwh: number | null; foerderbeitrag_ct_kwh: number | null; foerderpauschale_eur_jahr: number | null;
+  elektrizitaetsabgabe_ct_kwh: number | null; elektrizitaetsabgabe_nicht_haushalt_ct_kwh?: number | null; foerderbeitrag_ct_kwh: number | null; foerderpauschale_eur_jahr: number | null;
   quellen: Quelle[]; anmerkungen: string[];
   zustand: "offen" | "spaeter" | "uebernommen" | "eigene" | "abgedeckt" | "entwurf";
   entscheidung?: { entscheidung: string; spaeter_bis?: string; von: string; am: string };
   bisher: {
     gueltig_ab?: string; netzbereich: string; netz_arbeit_ct_kwh: number; netz_verlust_ct_kwh: number; netz_fix_eur_jahr: number; netz_reduktion_pct: number;
-    elektrizitaetsabgabe_ct_kwh: number; foerderbeitrag_ct_kwh: number; foerderpauschale_eur_jahr: number;
+    elektrizitaetsabgabe_ct_kwh: number; elektrizitaetsabgabe_nicht_haushalt_ct_kwh?: number; foerderbeitrag_ct_kwh: number; foerderpauschale_eur_jahr: number;
   } | null;
   vorlage: KVTarif; vorlage_netz_reduktion_pct: number | null; vorlage_lieferant_name: string; vorlage_produkt_name: string;
   hinweise: string[];
@@ -336,7 +336,9 @@ function PaketKarte({ p, isAdmin, busy, onUebernehmen, onSpaeter, onEigene, geme
   add("Netzverlust", b?.netz_verlust_ct_kwh, p.netz_verlust_ct_kwh, ct);
   add("Pauschale (fix)", b?.netz_fix_eur_jahr, p.pauschale_eur_jahr, jahr);
   add(`Ermäßigung ${GEMEINSCHAFT[gemeinschaft] ?? "EEG"} auf den Arbeitspreis`, b?.netz_reduktion_pct, p.netz_reduktion_pct, (v) => pct(v));
-  add("Elektrizitätsabgabe", b?.elektrizitaetsabgabe_ct_kwh, p.elektrizitaetsabgabe_ct_kwh, ct);
+  add(p.elektrizitaetsabgabe_nicht_haushalt_ct_kwh != null ? "Elektrizitätsabgabe, Haushalte" : "Elektrizitätsabgabe",
+    b?.elektrizitaetsabgabe_ct_kwh, p.elektrizitaetsabgabe_ct_kwh, ct);
+  add("Elektrizitätsabgabe, Unternehmen u. ä.", b?.elektrizitaetsabgabe_nicht_haushalt_ct_kwh || undefined, p.elektrizitaetsabgabe_nicht_haushalt_ct_kwh ?? null, ct);
   add("Erneuerbaren-Förderbeitrag", b?.foerderbeitrag_ct_kwh, p.foerderbeitrag_ct_kwh, ct);
   add("Förderpauschale und Förderbeitrag je Zählpunkt", b?.foerderpauschale_eur_jahr, p.foerderpauschale_eur_jahr, jahr);
   return (

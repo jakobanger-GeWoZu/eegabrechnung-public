@@ -1,0 +1,1 @@
+ALTER TABLE kostenvergleich_tarife DROP COLUMN IF EXISTS elektrizitaetsabgabe_nicht_haushalt_ct_kwh;

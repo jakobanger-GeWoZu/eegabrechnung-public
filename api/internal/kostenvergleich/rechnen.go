@@ -27,10 +27,14 @@ type Tarif struct {
 	NetzVerlustCtKwh float64 `json:"netz_verlust_ct_kwh"` // Netzverlustentgelt
 	NetzFixEurJahr   float64 `json:"netz_fix_eur_jahr"`   // Grund-/Leistungspauschale + Messentgelt
 	// Steuern und Abgaben
-	ElAbgabeCtKwh       float64 `json:"elektrizitaetsabgabe_ct_kwh"`
-	FoerderbeitragCtKwh float64 `json:"foerderbeitrag_ct_kwh"`     // Erneuerbaren-Förderbeitrag
-	FoerderpauschaleEur float64 `json:"foerderpauschale_eur_jahr"` // Erneuerbaren-Förderpauschale
-	SonstigeAbgabenPct  float64 `json:"sonstige_abgaben_pct"`      // z. B. Gebrauchsabgabe der Gemeinde, % auf Netz + Energie
+	ElAbgabeCtKwh float64 `json:"elektrizitaetsabgabe_ct_kwh"`
+	// ElAbgabeNichtHaushaltCtKwh: Satz der Elektrizitätsabgabe für Mitglieder, die keine
+	// Haushalte sind (Unternehmen, Vereine …), wenn er vom Satz oben abweicht (0 = gleich).
+	// Der Handler setzt je Mitglied den passenden Satz in ElAbgabeCtKwh ein.
+	ElAbgabeNichtHaushaltCtKwh float64 `json:"elektrizitaetsabgabe_nicht_haushalt_ct_kwh"`
+	FoerderbeitragCtKwh        float64 `json:"foerderbeitrag_ct_kwh"`     // Erneuerbaren-Förderbeitrag
+	FoerderpauschaleEur        float64 `json:"foerderpauschale_eur_jahr"` // Erneuerbaren-Förderpauschale
+	SonstigeAbgabenPct         float64 `json:"sonstige_abgaben_pct"`      // z. B. Gebrauchsabgabe der Gemeinde, % auf Netz + Energie
 	// Weitere Abgaben aus dem Tarifkalkulator, die keiner Spalte oben entsprechen (nicht befreit).
 	WeitereCtKwh   float64 `json:"weitere_abgaben_ct_kwh"`
 	WeitereEurJahr float64 `json:"weitere_abgaben_eur_jahr"`

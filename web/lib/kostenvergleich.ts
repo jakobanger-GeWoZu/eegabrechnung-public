@@ -21,7 +21,7 @@ export interface KVMonat {
 export interface KVTarif {
   lieferant_ct_kwh: number; lieferant_grund_eur_jahr: number;
   netz_arbeit_ct_kwh: number; netz_verlust_ct_kwh: number; netz_fix_eur_jahr: number;
-  elektrizitaetsabgabe_ct_kwh: number; foerderbeitrag_ct_kwh: number; foerderpauschale_eur_jahr: number;
+  elektrizitaetsabgabe_ct_kwh: number; elektrizitaetsabgabe_nicht_haushalt_ct_kwh?: number; foerderbeitrag_ct_kwh: number; foerderpauschale_eur_jahr: number;
   sonstige_abgaben_pct: number; ust_pct: number; einspeise_ct_kwh: number;
   weitere_abgaben_ct_kwh?: number; weitere_abgaben_eur_jahr?: number;
   markt_min_ct_kwh?: number; markt_min_grund_eur_jahr?: number; markt_avg_ct_kwh?: number; markt_avg_grund_eur_jahr?: number;
