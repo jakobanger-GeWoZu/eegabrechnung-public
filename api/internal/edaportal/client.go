@@ -141,7 +141,7 @@ func (c *Client) FindePortalID(ctx context.Context, rc string) (Gemeinschaft, er
 		return Gemeinschaft{}, err
 	}
 	for _, g := range liste {
-		if g.RC == rc || (g.ECID != "" && strings.Contains(g.ECID, rc)) {
+		if g.RC == rc || ECIDPasstZuRC(g.ECID, rc) {
 			if !PortalIDGueltig(g.PortalID) {
 				return Gemeinschaft{}, ErrPortalGeaendert
 			}
@@ -149,6 +149,21 @@ func (c *Client) FindePortalID(ctx context.Context, rc string) (Gemeinschaft, er
 		}
 	}
 	return Gemeinschaft{}, fmt.Errorf("Im EDA-Portal-Konto gibt es keine Gemeinschaft %s (%d Gemeinschaften gefunden). Bitte die RC-Nummer in den EDA-Einstellungen prüfen oder die Portal-ID eintragen.", rc, len(liste))
+}
+
+// ECIDPasstZuRC: Die 33-stellige Gemeinschafts-ID trägt die Marktpartner-ID an fester
+// Stelle (AT + 6 Stellen Netzbetreiber + 5 Nullen + RC-Nummer + 12 Stellen, z. B.
+// AT00200000000RC105970000000001289). Verglichen wird genau diese Stelle, nicht ein
+// beliebiger Teil der Zeichenkette; eine vollständig eingetragene ECID passt auch.
+func ECIDPasstZuRC(ecid, rc string) bool {
+	ecid, rc = strings.ToUpper(strings.TrimSpace(ecid)), strings.ToUpper(strings.TrimSpace(rc))
+	if ecid == "" || rc == "" {
+		return false
+	}
+	if ecid == rc {
+		return true
+	}
+	return len(ecid) == 33 && len(rc) == 8 && ecid[13:21] == rc
 }
 
 // PortalZaehlpunkt ist ein Zählpunkt aus den Stammdaten des Portals.

@@ -92,3 +92,23 @@ func TestTeilnehmerDaten(t *testing.T) {
 		t.Errorf("ungültige Mail übernommen: %+v", q)
 	}
 }
+
+func TestECIDPasstZuRC(t *testing.T) {
+	for _, c := range []struct {
+		ecid, rc string
+		ok       bool
+	}{
+		{"AT00200000000RC105970000000001289", "RC105970", true},
+		{"AT00200000000RC105970000000001289", "rc105970", true},
+		{"AT00200000000RC105970000000001289", "AT00200000000RC105970000000001289", true},
+		{"AT00200000000RC105970000000001289", "RC10597", false},  // nur ein Teil
+		{"AT00200000000RC105970000000001289", "00000000", false}, // falsche Stelle
+		{"AT00200000000RC105970000000001289", "", false},
+		{"", "RC105970", false},
+		{"XRC105970", "RC105970", false},
+	} {
+		if got := ECIDPasstZuRC(c.ecid, c.rc); got != c.ok {
+			t.Errorf("%q/%q: %v, erwartet %v", c.ecid, c.rc, got, c.ok)
+		}
+	}
+}
