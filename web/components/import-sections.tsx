@@ -3,6 +3,7 @@
 import { useState, useRef } from "react";
 import DataCoverage from "@/components/data-coverage";
 import FileUploadSection from "@/components/file-upload";
+import EdaPortalAbrufKarte from "@/components/eda-portal-abruf";
 
 export default function ImportSections({ eegId }: { eegId: string }) {
   const [coverageKey, setCoverageKey] = useState(0);
@@ -37,6 +38,8 @@ export default function ImportSections({ eegId }: { eegId: string }) {
           </button>
         </div>
       )}
+
+      <EdaPortalAbrufKarte eegId={eegId} onFertig={handleEnergyImportComplete} />
 
       <div className="bg-white rounded-xl border border-slate-200 p-6">
         <div className="flex items-start gap-3 mb-5">
