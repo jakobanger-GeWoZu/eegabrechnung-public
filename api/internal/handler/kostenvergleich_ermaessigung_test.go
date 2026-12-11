@@ -64,3 +64,17 @@ func TestElAbgabeJeRolle(t *testing.T) {
 		t.Errorf("Regelsatz geändert: %v", tr.ElAbgabeCtKwh)
 	}
 }
+
+// Das Portal bekommt die Hinweise in Worten für Mitglieder, ohne Verwaltungsschritte.
+func TestPortalHinweise(t *testing.T) {
+	a := kvAntwort{Hinweise: []string{}}
+	a.hinweis("Netzbereich für Netzbetreiber AT999000 unbekannt … Zuordnen unter Einstellungen › Kostenvergleich.", "Für einen Ihrer Zählpunkte …")
+	a.hinweis("Verwaltung 2", "Für einen Ihrer Zählpunkte …") // gleiche Portal-Fassung nur einmal
+	p := a.fuerPortal()
+	if len(a.Hinweise) != 2 || len(p.Hinweise) != 1 || strings.Contains(p.Hinweise[0], "Einstellungen") || strings.Contains(p.Hinweise[0], "AT999000") {
+		t.Errorf("Portal-Hinweise: %v / %v", a.Hinweise, p.Hinweise)
+	}
+	if leer := (kvAntwort{}).fuerPortal(); leer.Hinweise == nil {
+		t.Error("Portal-Hinweise nil statt leer")
+	}
+}

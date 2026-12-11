@@ -138,6 +138,26 @@ type kvAntwort struct {
 	Varianten []kvVariante `json:"varianten"`
 	Spanne    *kvSpanne    `json:"spanne,omitempty"`
 	Hinweise  []string     `json:"hinweise"`
+	// portalHinweise: dieselben Hinweise in Worten für Mitglieder (ohne Verwaltungsschritte);
+	// der Portal-Endpunkt gibt sie statt Hinweise aus.
+	portalHinweise []string
+}
+
+// hinweis fügt einen Hinweis für die Verwaltung und seine Fassung für das Portal hinzu.
+func (a *kvAntwort) hinweis(verwaltung, portal string) {
+	a.Hinweise = append(a.Hinweise, verwaltung)
+	if portal != "" && !slices.Contains(a.portalHinweise, portal) {
+		a.portalHinweise = append(a.portalHinweise, portal)
+	}
+}
+
+// fuerPortal: Antwort für das Mitgliederportal mit den Hinweisen in Worten für Mitglieder.
+func (a kvAntwort) fuerPortal() kvAntwort {
+	a.Hinweise = a.portalHinweise
+	if a.Hinweise == nil {
+		a.Hinweise = []string{}
+	}
+	return a
 }
 
 // kvVariante: Ergebnis des Jahres mit anderen Lieferanten-/Einspeisepreisen.
@@ -375,10 +395,13 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	if resp.Netzbereiche == nil {
 		resp.Netzbereiche = []string{}
 	}
-	resp.Hinweise = append(resp.Hinweise, netzHinweise...)
+	for _, x := range netzHinweise {
+		resp.hinweis(x, "Ihre Zählpunkte haben unterschiedliche Netztarife. Gerechnet ist mit dem Netztarif Ihres ersten Zählpunkts für den Strombezug.")
+	}
 	if len(unbekannt) > 0 && mnetz.Fehlt == "" {
-		resp.Hinweise = append(resp.Hinweise, "Netzbereich für Netzbetreiber "+strings.Join(unbekannt, ", ")+
-			" unbekannt: gerechnet nur mit dem Netzbereich der übrigen Zählpunkte. Zuordnen unter Einstellungen › Kostenvergleich.")
+		resp.hinweis("Netzbereich für Netzbetreiber "+strings.Join(unbekannt, ", ")+
+			" unbekannt: gerechnet nur mit dem Netzbereich der übrigen Zählpunkte. Zuordnen unter Einstellungen › Kostenvergleich.",
+			"Für einen Ihrer Zählpunkte kennt die Energiegemeinschaft den Netztarif noch nicht. Gerechnet ist mit dem Netztarif Ihrer übrigen Zählpunkte.")
 	}
 
 	// Zeitraum: Kalenderjahr, begrenzt auf die gelieferten Daten (letzter vollständiger Tag).
@@ -570,9 +593,10 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	resp.LieferantAnderesNetz = liefAnderesNetz
 	if liefAnderesNetz {
 		kvVariantenAnderesNetz(resp.Varianten)
-		resp.Hinweise = append(resp.Hinweise, "Für den Netzbereich dieses Mitglieds sind keine Lieferantenwerte hinterlegt. "+
+		resp.hinweis("Für den Netzbereich dieses Mitglieds sind keine Lieferantenwerte hinterlegt. "+
 			"Landesversorger, Durchschnitt und günstigstes Angebot stammen aus einem anderen Netzbereich der EEG (Ersatzwert). "+
-			"Lieferantenwerte für den eigenen Netzbereich abrufen oder eintragen (Einstellungen › Kostenvergleich › Lieferant und Einspeisung).")
+			"Lieferantenwerte für den eigenen Netzbereich abrufen oder eintragen (Einstellungen › Kostenvergleich › Lieferant und Einspeisung).",
+			"Für Ihre Region liegen keine eigenen Vergleichspreise vor. Verglichen wird mit Strompreisen aus einer anderen Region der Gemeinschaft.")
 	}
 	resp.Von, resp.Bis = von.Format("2006-01-02"), bis.Format("2006-01-02")
 
@@ -605,40 +629,50 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		resp.Regeln = *letzteRegeln
 	}
 	if ermOffen {
-		resp.Hinweise = append(resp.Hinweise, kvHinweisErmaessigungOffen(eeg.GemeinschaftTyp, mnetz.Ebene))
+		resp.hinweis(kvHinweisErmaessigungOffen(eeg.GemeinschaftTyp, mnetz.Ebene),
+			"Wie stark das Netzentgelt für Strom aus der Gemeinschaft ermäßigt ist, ist hier noch nicht hinterlegt. "+
+				"Die mit * markierten Monate sind ohne Ermäßigung gerechnet; Ihr tatsächlicher Vorteil kann höher sein.")
 	}
 	if elUnklar {
-		resp.Hinweise = append(resp.Hinweise, "Elektrizitätsabgabe: Ob für die Rolle „"+member.BusinessRole+"“ der Haushaltssatz gilt "+
-			"(nur Lieferungen an natürliche Personen für den Haushalt), ist nicht eindeutig. Gerechnet mit dem allgemeinen Satz.")
+		resp.hinweis("Elektrizitätsabgabe: Ob für die Rolle „"+member.BusinessRole+"“ der Haushaltssatz gilt "+
+			"(nur Lieferungen an natürliche Personen für den Haushalt), ist nicht eindeutig. Gerechnet mit dem allgemeinen Satz.",
+			"Die Elektrizitätsabgabe ist mit dem allgemeinen Satz gerechnet, nicht mit dem niedrigeren Satz für Haushalte.")
 	}
 	if elNurEinSatz {
-		resp.Hinweise = append(resp.Hinweise, "Elektrizitätsabgabe: Die eigenen Werte nennen nur einen Satz. Ist es der Haushaltssatz, "+
-			"gilt er nicht für dieses Mitglied; den Satz für Nicht-Haushalte in den eigenen Werten ergänzen (Einstellungen › Kostenvergleich › Netz und Abgaben).")
+		resp.hinweis("Elektrizitätsabgabe: Die eigenen Werte nennen nur einen Satz. Ist es der Haushaltssatz, "+
+			"gilt er nicht für dieses Mitglied; den Satz für Nicht-Haushalte in den eigenen Werten ergänzen (Einstellungen › Kostenvergleich › Netz und Abgaben).",
+			"Die Elektrizitätsabgabe ist mit einem einheitlichen Satz gerechnet. Für Unternehmen und Vereine kann ein höherer Satz gelten.")
 	}
 	if len(ermaessigungen) > 1 {
 		txt := make([]string, len(ermaessigungen))
 		for i, v := range ermaessigungen {
 			txt[i] = strings.ReplaceAll(strconv.FormatFloat(v, 'f', -1, 64), ".", ",") + " %"
 		}
-		resp.Hinweise = append(resp.Hinweise, "Die Ermäßigung auf den Netz-Arbeitspreis ändert sich im Zeitraum ("+strings.Join(txt, ", ")+
-			"); jeder Monat ist mit seinem Wert gerechnet.")
+		resp.hinweis("Die Ermäßigung auf den Netz-Arbeitspreis ändert sich im Zeitraum ("+strings.Join(txt, ", ")+
+			"); jeder Monat ist mit seinem Wert gerechnet.",
+			"Die Ermäßigung auf das Netzentgelt für Strom aus der Gemeinschaft ändert sich im Jahr ("+strings.Join(txt, ", ")+
+				"). Jeder Monat ist mit seinem Wert gerechnet.")
 	}
 	if netzFehlt {
 		was := mnetz.Fehlt
 		if was == "" {
 			was = "Netzentgelte übernehmen"
 		}
-		resp.Hinweise = append(resp.Hinweise, "Für einzelne Monate fehlen Netzentgelte und Abgaben; diese Monate sind nicht gerechnet. Erst "+was+
-			" (Einstellungen › Kostenvergleich › Netzentgelte).")
+		resp.hinweis("Für einzelne Monate fehlen Netzentgelte und Abgaben; diese Monate sind nicht gerechnet. Erst "+was+
+			" (Einstellungen › Kostenvergleich › Netzentgelte).",
+			"Für einzelne Monate fehlen der Energiegemeinschaft noch die Netztarife. Diese Monate sind nicht gerechnet.")
 	}
 	if richtwertFehlt {
-		resp.Hinweise = append(resp.Hinweise, "Für einzelne Monate fehlt ein Lieferantenpreis; diese Monate sind nicht gerechnet. Erst Lieferantenwerte abrufen (Einstellungen › Kostenvergleich › Lieferant und Einspeisung) oder einen eigenen Vertrag eintragen.")
+		resp.hinweis("Für einzelne Monate fehlt ein Lieferantenpreis; diese Monate sind nicht gerechnet. Erst Lieferantenwerte abrufen (Einstellungen › Kostenvergleich › Lieferant und Einspeisung) oder einen eigenen Vertrag eintragen.",
+			"Für einzelne Monate fehlt ein Vergleichspreis für den Strom. Diese Monate sind nicht gerechnet. Wenn Sie Ihren eigenen Vertrag eintragen, wird mit diesem gerechnet.")
 	}
 	if einspeiseFehlt {
-		resp.Hinweise = append(resp.Hinweise, "Für einzelne Monate fehlt ein Einspeisepreis; diese Monate sind nicht gerechnet. Erst Lieferantenwerte abrufen (Einstellungen › Kostenvergleich › Lieferant und Einspeisung) oder einen eigenen Vertrag eintragen.")
+		resp.hinweis("Für einzelne Monate fehlt ein Einspeisepreis; diese Monate sind nicht gerechnet. Erst Lieferantenwerte abrufen (Einstellungen › Kostenvergleich › Lieferant und Einspeisung) oder einen eigenen Vertrag eintragen.",
+			"Für einzelne Monate fehlt ein Vergleichspreis für Ihre Einspeisung. Diese Monate sind nicht gerechnet. Wenn Sie die Vergütung Ihres Abnehmers eintragen, wird mit dieser gerechnet.")
 	}
 	if eeg.FeeBillingMode == "per_invoice" {
-		resp.Hinweise = append(resp.Hinweise, "Die EEG verrechnet Fixgebühren einmal je Abrechnungslauf; im Vergleich sind sie je Monat angesetzt.")
+		resp.hinweis("Die EEG verrechnet Fixgebühren einmal je Abrechnungslauf; im Vergleich sind sie je Monat angesetzt.",
+			"Ihre Energiegemeinschaft verrechnet feste Gebühren einmal je Abrechnung. Im Vergleich sind sie auf die Monate verteilt.")
 	}
 	return resp, nil
 }
@@ -1074,7 +1108,7 @@ func (h *KostenvergleichHandler) PortalGet(w http.ResponseWriter, r *http.Reques
 		jsonError(w, "calculation error", http.StatusInternalServerError)
 		return
 	}
-	writeKV(w, resp)
+	writeKV(w, resp.fuerPortal())
 }
 
 // PortalPutVertrag: PUT /api/v1/public/portal/kostenvergleich/vertrag
