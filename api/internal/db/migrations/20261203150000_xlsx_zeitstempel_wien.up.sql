@@ -19,10 +19,14 @@
 -- doppelt gezählten Viertelstunden.
 --
 -- Die doppelte Stunde bei der Umstellung auf Winterzeit (02:00–02:45) ist in den alten
--- Daten schon beim Import zu einem Wert je Uhrzeit zusammengefallen; der alte Import
--- behielt dabei die erste Zeile, also den Sommerzeit-Wert. Deshalb werden mehrdeutige
--- Uhrzeiten hier als Sommerzeit gelesen (PostgreSQL allein nähme Winterzeit); die
--- Winterzeit-Stunde bleibt leer. Uhrzeiten, die es in Wien nicht gibt (02:00–02:45 am Tag
+-- Daten schon beim Import zu einem Wert je Uhrzeit zusammengefallen. Seit dem Release
+-- 2026-08-31 behält der Import dabei die erste Zeile, also den Sommerzeit-Wert. Deshalb
+-- werden mehrdeutige Uhrzeiten hier als Sommerzeit gelesen (PostgreSQL allein nähme
+-- Winterzeit); die Winterzeit-Stunde bleibt leer. Vor dem Release 2026-08-31 schrieb der
+-- Import jede Zeile einzeln; im Modus „überschreiben“ (Standard) gewann dabei die letzte,
+-- also der Winterzeit-Wert. Ein so importierter Oktober-Tag (etwa der 26.10.2025) liegt
+-- nach dieser Migration in dieser einen Stunde eine Stunde zu früh; Tages- und
+-- Monatssummen stimmen. Abhilfe: den Tag neu importieren. Uhrzeiten, die es in Wien nicht gibt (02:00–02:45 am Tag
 -- der Umstellung auf Sommerzeit; kommen in Exporten des EDA-Portals nicht vor), liest
 -- PostgreSQL als Winterzeit, sie fallen damit auf 03:00–03:45 Sommerzeit; liegt dort
 -- schon ein Wert, bleibt dieser (er hatte eine echte Uhrzeit) und der andere entfällt.

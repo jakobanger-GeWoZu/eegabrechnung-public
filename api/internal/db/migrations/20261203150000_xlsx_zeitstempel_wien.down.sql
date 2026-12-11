@@ -1,5 +1,13 @@
 -- Verschiebt die Excel-Werte zurück auf die alte (falsche) Speicherung als UTC-Wanduhrzeit
--- und entfernt den Merker. Beim Hochschieben entfallene Doppelwerte kommen nicht zurück.
+-- und entfernt den Merker. Das stellt den alten Zustand nur ungefähr her, mit möglichen
+-- Verlusten:
+--   - Beim Hochschieben entfallene Doppelwerte kommen nicht zurück.
+--   - Nach dem Update importierte Excel-Werte: Beide Durchgänge der doppelten Stunde im
+--     Oktober fallen wieder auf dieselbe Uhrzeit, nur einer bleibt. Liegt an der alten
+--     (falschen) Position eines Excel-Werts ein EDA- oder Service-API-Wert, bleibt dieser
+--     und der Excel-Wert entfällt.
+--   - Werte von Uhrzeiten, die es in Wien nicht gibt, kommen nicht auf 02:xx zurück,
+--     sondern bleiben bei 03:xx (und kollidieren dort mit dem echten 03:xx-Wert).
 -- Ohne Merker (Migration hat nichts verschoben) passiert nichts.
 
 DO $$

@@ -871,7 +871,8 @@ func (h *BackupHandler) restoreInTx(ctx context.Context, targetEEGID, backupEEGI
 		// 20261203150000_xlsx_zeitstempel_wien verschoben und erst nach den übrigen
 		// Werten eingefügt, damit bei gleichem Zeitpunkt der Wert der anderen Quelle bleibt.
 		// Mehrdeutige Uhrzeiten (doppelte Stunde im Oktober) gelten wie in der Migration als
-		// Sommerzeit, weil der alte Import dort die erste Zeile behielt.
+		// Sommerzeit (seit dem Release 2026-08-31 behielt der alte Import dort die erste
+		// Zeile; davor im Modus „überschreiben“ die letzte, siehe Kommentar der Migration).
 		insertReading := func(rd domain.EnergyReading, src string, shift bool) error {
 			qual := rd.Quality
 			if qual == "" {
