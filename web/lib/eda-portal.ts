@@ -30,6 +30,8 @@ export interface EdaPortalAbruf {
   ohne_zaehlpunkt: number;
   uebersprungen: number;
   fehlerhaft: number;
+  /** Offene ältere Nachrichten, die außerhalb des Zeitraums erneut über ihre ID geholt wurden. */
+  nachgeholt?: number;
   werte: number;
   werte_l3: number;
   werte_behalten: number;
@@ -106,6 +108,10 @@ export function zahl(n: number): string {
 
 /** Fortschritt eines laufenden Abrufs als Satz. */
 export function fortschrittText(a: EdaPortalAbruf): string {
+  if ((a.nachgeholt ?? 0) > 0) {
+    // Nach allen Abschnitten: offene Nachrichten (z. B. nach Korrektur eines Zählpunkts).
+    return `Alle Abschnitte gelesen; ${zahl(a.nachgeholt ?? 0)} ältere offene Nachrichten erneut versucht …`;
+  }
   const erledigt = a.bekannt + a.eingelesen + a.ohne_zaehlpunkt + a.uebersprungen + a.fehlerhaft;
   const teil = (a.abschnitte ?? 0) > 1 ? `Abschnitt ${zahl(a.abschnitt ?? 0)} von ${zahl(a.abschnitte ?? 0)}: ` : "";
   if (a.nachrichten === 0 || erledigt === 0) {

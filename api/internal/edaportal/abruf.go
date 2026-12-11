@@ -38,6 +38,12 @@ type Speicher interface {
 	// `ab` begann (nil = keiner).
 	Fortsetzung(ctx context.Context, eegID uuid.UUID, ab time.Time, nach *time.Time) (*time.Time, error)
 	BekannteNachrichten(ctx context.Context, eegID uuid.UUID, ids []string) (map[string]repository.EDAPortalNachrichtStand, error)
+	// OffeneNachrichten: Nachrichten, die einen neuen Versuch brauchen, aber in diesem
+	// Abruf (seit vor) noch nicht bearbeitet wurden, älteste zuerst.
+	OffeneNachrichten(ctx context.Context, eegID uuid.UUID, vor time.Time, maxVersuche, limit int) ([]repository.EDAPortalNachricht, error)
+	// NeuereNachricht: schon eine später erstellte Nachricht desselben Zählpunkts eingelesen,
+	// deren Werte erster..letzter berühren?
+	NeuereNachricht(ctx context.Context, eegID uuid.UUID, zaehlpunkt, messageID string, erstellt, erster, letzter time.Time) (bool, error)
 	MerkeNachricht(ctx context.Context, eegID, abrufID uuid.UUID, n repository.EDAPortalNachricht) error
 	ZaehlpunktBekannt(ctx context.Context, eegID uuid.UUID, zaehlpunkt string) (bool, error)
 	FaelligeAutoAbrufe(ctx context.Context, abstand, wiederholung time.Duration) ([]uuid.UUID, error)
@@ -51,8 +57,9 @@ type Dienst struct {
 	// ZaehlpunktZurZeit: Zählpunkt-Zeile, die zu diesem Zeitpunkt angemeldet war
 	// (meterPointRepo.GetByZaehlpunktAtTime) — wie beim Excel- und EDA-Mail-Import.
 	ZaehlpunktZurZeit func(ctx context.Context, eegID uuid.UUID, zaehlpunkt string, ts time.Time) (*domain.MeterPoint, error)
-	// Schreibe speichert Messwerte (readingRepo.UpsertBessereQualitaet).
-	Schreibe func(ctx context.Context, readings []domain.EnergyReading) (int, error)
+	// Schreibe speichert Messwerte (readingRepo.UpsertBessereQualitaet); nurEchtBesser:
+	// vorhandene Werte nur bei strikt besserer Qualität ersetzen.
+	Schreibe func(ctx context.Context, readings []domain.EnergyReading, nurEchtBesser bool) (int, error)
 	// NeuerClient: nur für Tests ersetzen.
 	NeuerClient func(email, passwort string) *Client
 	Log         *slog.Logger
@@ -355,6 +362,43 @@ func (l *lauf) ausfuehren(z *repository.EDAPortalZugang) error {
 		l.a.FertigBis = &ende
 		l.zwischenstand()
 	}
+	return l.nachholen(c, portalID)
+}
+
+// MaxNachholen: höchstens so viele offene Nachrichten je Abruf erneut holen (der Rest
+// beim nächsten Abruf). Jede kostet einen Aufruf beim Portal.
+const MaxNachholen = 2000
+
+// nachholen holt offene Nachrichten direkt über ihre ID, auch wenn sie nicht mehr im
+// Abrufzeitraum liegen: fehlerhafte (bis maxVersuche) und solche ohne bzw. mit nur
+// teilweise passendem Zählpunkt, sobald sich dessen Zeilen in der Plattform geändert haben
+// (z. B. Zählpunkt angelegt oder „Registriert seit“ korrigiert). Die Payload braucht keine
+// Liste, nur die Nachrichten-ID.
+func (l *lauf) nachholen(c *Client, portalID string) error {
+	offen, err := l.d.Speicher.OffeneNachrichten(l.ctx, l.eeg.ID, l.a.GestartetAm, maxVersuche, MaxNachholen)
+	if err != nil {
+		return err
+	}
+	for i, o := range offen {
+		if err := l.ctx.Err(); err != nil {
+			return err
+		}
+		n := Nachricht{MessageID: o.MessageID, ConversationID: o.ConversationID, Zaehlpunkt: o.Zaehlpunkt, Erstellt: o.PortalErstellt}
+		if !nachrichtGueltig(n.MessageID) {
+			continue
+		}
+		l.a.Nachgeholt++
+		stand := repository.EDAPortalNachrichtStand{Status: o.Status, Versuche: o.Versuche, Nachholen: o.Status != "fehler"}
+		if err := l.nachricht(c, portalID, n, stand); err != nil {
+			return err
+		}
+		if i%20 == 19 {
+			l.zwischenstand()
+		}
+	}
+	if len(offen) > 0 {
+		l.zwischenstand()
+	}
 	return nil
 }
 
@@ -448,6 +492,23 @@ func (l *lauf) nachricht(c *Client, portalID string, n Nachricht, stand reposito
 	case "eingelesen", "uebersprungen":
 		l.a.Bekannt++
 		return nil
+	case "teilweise":
+		// Erneut nur, wenn sich die Zählpunkt-Zeilen seit dem letzten Versuch geändert haben.
+		if !stand.Nachholen {
+			l.a.Bekannt++
+			if n.Zaehlpunkt != "" {
+				l.fehlen[n.Zaehlpunkt] = true
+			}
+			return nil
+		}
+	case "ohne_zaehlpunkt":
+		if !stand.Nachholen {
+			l.a.OhneZaehlpunkt++
+			if n.Zaehlpunkt != "" {
+				l.fehlen[n.Zaehlpunkt] = true
+			}
+			return nil
+		}
 	case "fehler":
 		if stand.Versuche >= maxVersuche {
 			l.a.Bekannt++
@@ -455,6 +516,8 @@ func (l *lauf) nachricht(c *Client, portalID string, n Nachricht, stand reposito
 		}
 	}
 	// Zählpunkt aus der Liste noch nicht (angemeldet) in der Plattform: gar nicht erst holen.
+	// Trotzdem merken: Der Stand der Zählpunkt-Zeilen wird festgehalten, damit die
+	// Nachricht erst wieder versucht wird, wenn sich daran etwas ändert.
 	if n.Zaehlpunkt != "" {
 		ok, err := d.Speicher.ZaehlpunktBekannt(l.ctx, l.eeg.ID, n.Zaehlpunkt)
 		if err != nil {
@@ -463,10 +526,7 @@ func (l *lauf) nachricht(c *Client, portalID string, n Nachricht, stand reposito
 		if !ok {
 			l.a.OhneZaehlpunkt++
 			l.fehlen[n.Zaehlpunkt] = true
-			if stand.Status != "ohne_zaehlpunkt" {
-				return l.merke(n, "ohne_zaehlpunkt", 0, nil, nil, "Zählpunkt in der Plattform nicht vorhanden oder ohne Anmeldedatum")
-			}
-			return nil
+			return l.merke(n, "ohne_zaehlpunkt", 0, nil, nil, "Zählpunkt in der Plattform nicht vorhanden oder ohne Anmeldedatum")
 		}
 	}
 	roh, err := c.Payload(l.ctx, portalID, n.MessageID)
@@ -478,9 +538,15 @@ func (l *lauf) nachricht(c *Client, portalID string, n Nachricht, stand reposito
 		return err
 	}
 	ergebnis, grund := l.einlesen(n, roh)
+	if n.Zaehlpunkt == "" {
+		n.Zaehlpunkt = ergebnis.zaehlpunkt
+	}
 	switch ergebnis.status {
 	case "eingelesen":
 		l.a.Eingelesen++
+	case "teilweise":
+		l.a.Eingelesen++
+		l.fehlen[ergebnis.zaehlpunkt] = true
 	case "ohne_zaehlpunkt":
 		l.a.OhneZaehlpunkt++
 		l.fehlen[ergebnis.zaehlpunkt] = true
@@ -579,12 +645,7 @@ func (l *lauf) einlesen(n Nachricht, roh []byte) (einleseErgebnis, error) {
 	for i := range readings {
 		readings[i].Source = "eda"
 	}
-	geschrieben, err := l.d.Schreibe(l.ctx, readings)
-	if err != nil {
-		return einleseErgebnis{}, fmt.Errorf("werte speichern: %w", err)
-	}
 	var erster, letzter time.Time
-	l3 := 0
 	for _, r := range readings {
 		if erster.IsZero() || r.Ts.Before(erster) {
 			erster = r.Ts
@@ -592,6 +653,24 @@ func (l *lauf) einlesen(n Nachricht, roh []byte) (einleseErgebnis, error) {
 		if r.Ts.After(letzter) {
 			letzter = r.Ts
 		}
+	}
+	// Ist für diesen Zählpunkt schon eine später erstellte Nachricht eingelesen, deren Werte
+	// sich mit diesen überschneiden (diese hier wird z. B. erst nach einem Fehler
+	// nachgeholt), ersetzt sie gleich gute Werte nicht, sondern füllt nur Lücken.
+	nurEchtBesser := false
+	if n.Erstellt != nil {
+		neuer, err := l.d.Speicher.NeuereNachricht(l.ctx, l.eeg.ID, zp, n.MessageID, *n.Erstellt, erster, letzter)
+		if err != nil {
+			return einleseErgebnis{}, fmt.Errorf("neuere nachricht: %w", err)
+		}
+		nurEchtBesser = neuer
+	}
+	geschrieben, err := l.d.Schreibe(l.ctx, readings, nurEchtBesser)
+	if err != nil {
+		return einleseErgebnis{}, fmt.Errorf("werte speichern: %w", err)
+	}
+	l3 := 0
+	for _, r := range readings {
 		if r.Quality == "L3" {
 			l3++
 		}
@@ -605,11 +684,13 @@ func (l *lauf) einlesen(n Nachricht, roh []byte) (einleseErgebnis, error) {
 	if letzter.After(l.letzter) {
 		l.letzter = letzter
 	}
-	meldung := ""
+	status, meldung := "eingelesen", ""
 	if keinZP {
-		meldung = "teilweise ohne angemeldeten Zählpunkt"
+		// Nicht als vollständig eingelesen führen: Der Rest wird nachgeholt, sobald sich
+		// der Zählpunkt in der Plattform ändert (z. B. „Registriert seit“ früher gesetzt).
+		status, meldung = "teilweise", "teilweise ohne angemeldeten Zählpunkt"
 	}
-	return einleseErgebnis{status: "eingelesen", zaehlpunkt: zp, werte: geschrieben, erster: &erster, letzter: &letzter, meldung: meldung}, nil
+	return einleseErgebnis{status: status, zaehlpunkt: zp, werte: geschrieben, erster: &erster, letzter: &letzter, meldung: meldung}, nil
 }
 
 func (l *lauf) abschluss() {
@@ -639,13 +720,16 @@ func (l *lauf) zwischenstand() {
 
 func (l *lauf) zusammenfassung() string {
 	a := l.a
-	if a.Nachrichten == 0 {
+	if a.Nachrichten == 0 && a.Nachgeholt == 0 {
 		return "Keine Nachrichten im gewählten Zeitraum."
 	}
 	if a.Eingelesen == 0 && a.OhneZaehlpunkt == 0 && a.Fehlerhaft == 0 && a.Uebersprungen == 0 {
 		return "Keine neuen Nachrichten, alles war schon eingelesen."
 	}
 	teile := []string{fmt.Sprintf("%d neue Nachrichten eingelesen", a.Eingelesen)}
+	if a.Nachgeholt > 0 {
+		teile = append(teile, fmt.Sprintf("%d ältere Nachrichten erneut versucht", a.Nachgeholt))
+	}
 	if a.OhneZaehlpunkt > 0 {
 		teile = append(teile, fmt.Sprintf("%d ohne passenden Zählpunkt", a.OhneZaehlpunkt))
 	}
