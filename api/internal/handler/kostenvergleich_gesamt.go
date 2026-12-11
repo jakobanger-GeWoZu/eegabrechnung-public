@@ -55,6 +55,7 @@ func (h *KostenvergleichHandler) rechneGesamt(ctx context.Context, eeg *domain.E
 	varVoll := map[string]bool{}
 	varZahl := map[string]int{}
 	hinweise := map[string]bool{}
+	anderesNetz := false
 	for _, m := range members {
 		if err := ctx.Err(); err != nil {
 			return resp, err
@@ -80,6 +81,7 @@ func (h *KostenvergleichHandler) rechneGesamt(ctx context.Context, eeg *domain.E
 		if a.DatenquelleEControl {
 			resp.DatenquelleEControl = true
 		}
+		anderesNetz = anderesNetz || a.LieferantAnderesNetz
 		if gm.Gerechnet {
 			resp.AnzahlGerechnet++
 			resp.Summe = kostenvergleich.Addiere(resp.Summe, a.Summe)
@@ -126,9 +128,12 @@ func (h *KostenvergleichHandler) rechneGesamt(ctx context.Context, eeg *domain.E
 		fehlt[k] = !varVoll[k] || varZahl[k] != resp.AnzahlGerechnet
 	}
 	resp.Varianten, resp.Spanne = kvVariantenAntwort(resp.Summe, false, varSumme, fehlt, true)
+	if anderesNetz {
+		kvVariantenAnderesNetz(resp.Varianten)
+	}
 	// „Wie gerechnet“ (je Mitglied eigener Vertrag oder Richtwert) als erste Zeile.
 	if resp.AnzahlGerechnet > 0 {
-		haupt := kvVariante{Key: "gerechnet", Label: "Wie gerechnet (eigener Vertrag des Mitglieds, sonst Landesversorger)",
+		haupt := kvVariante{Key: "gerechnet", Label: "Wie gerechnet (eigener Vertrag des Mitglieds, sonst Richtwert der EEG)",
 			Vollstaendig: true, OhneEEGEur: resp.Summe.BezugOhneEEG.SummeEur, MitEEGEur: resp.Summe.BezugMitEEG.SummeEur,
 			ErsparnisEur: resp.Summe.ErsparnisEur, MehrerloesEur: resp.Summe.MehrerloesEur, VorteilEur: resp.Summe.VorteilEur}
 		resp.Varianten = append([]kvVariante{haupt}, resp.Varianten...)

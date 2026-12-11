@@ -43,3 +43,31 @@ func TestTarifMitNetzOhneRueckfall(t *testing.T) {
 		t.Error("netzAutoritativ")
 	}
 }
+
+// Mitglied mit Zählpunkten in zwei Netzbereichen: Lieferantenwerte aus der Zeile seines
+// maßgeblichen Netzbereichs, nicht aus der Zeile des anderen. Gibt es keine eigene, ist
+// der Rückfall als fremd erkennbar.
+func TestLieferantJeNetzbereich(t *testing.T) {
+	allg := repository.KVTarifZeile{GueltigAb: "2026-01-01", Quelle: "econtrol", LieferantName: "EVN",
+		Tarif: kostenvergleich.Tarif{LieferantCtKwh: 16, EinspeiseCtKwh: 7}}
+	wien := repository.KVTarifZeile{GueltigAb: "2026-01-01", Quelle: "econtrol", Netzbereich: "wien", LieferantName: "Wien Energie",
+		Tarif: kostenvergleich.Tarif{LieferantCtKwh: 18, EinspeiseCtKwh: 6}}
+	// Maßgeblich Niederösterreich (Hauptnetzbereich), zweiter Zählpunkt in Wien.
+	noe := kvMitgliedNetz{Bereiche: []string{"niederoesterreich", "wien"}, Bereich: "niederoesterreich", Haupt: "niederoesterreich"}
+	if _, _, lief := tarifMitNetz([]repository.KVTarifZeile{allg, wien}, noe, "2026-06-01"); lief == nil || lief.LieferantName != "EVN" || liefFremd(lief, noe) {
+		t.Errorf("NÖ-Mitglied: %+v", lief)
+	}
+	// Maßgeblich Wien: eigene Zeile.
+	w := kvMitgliedNetz{Bereiche: []string{"wien", "niederoesterreich"}, Bereich: "wien", Haupt: "niederoesterreich"}
+	if _, _, lief := tarifMitNetz([]repository.KVTarifZeile{allg, wien}, w, "2026-06-01"); lief == nil || lief.LieferantName != "Wien Energie" || liefFremd(lief, w) {
+		t.Errorf("Wiener Mitglied: %+v", lief)
+	}
+	// Wien ohne eigene Zeile: Rückfall auf die allgemeine Zeile, als fremd gemeldet.
+	if _, _, lief := tarifMitNetz([]repository.KVTarifZeile{allg}, w, "2026-06-01"); lief == nil || !liefFremd(lief, w) {
+		t.Errorf("Rückfall: %+v", lief)
+	}
+	// Netzbereich unbekannt: keine Aussage.
+	if _, _, lief := tarifMitNetz([]repository.KVTarifZeile{allg}, kvMitgliedNetz{}, "2026-06-01"); lief == nil || liefFremd(lief, kvMitgliedNetz{}) {
+		t.Errorf("unbekannt: %+v", lief)
+	}
+}

@@ -127,6 +127,12 @@ type kvAntwort struct {
 	Netzbetreiber       []string                 `json:"netzbetreiber"`
 	Netzbereiche        []string                 `json:"netzbereiche"`
 	DatenquelleEControl bool                     `json:"datenquelle_econtrol"`
+	// RichtwertAnderesNetz: Für den Netzbereich des Mitglieds gibt es keine Lieferantenwerte;
+	// gerechnet ist mit denen eines anderen Netzbereichs der EEG (Ersatzwert).
+	RichtwertAnderesNetz bool `json:"richtwert_anderes_netz"`
+	// LieferantAnderesNetz: Marktvarianten (Landesversorger, Durchschnitt, günstigstes
+	// Angebot) mindestens eines Monats aus einem anderen Netzbereich.
+	LieferantAnderesNetz bool `json:"lieferant_anderes_netz"`
 	// Varianten: Ersparnis gegenüber verschiedenen Lieferanten bzw. Abnehmern
 	// (Schwankungsbreite). Spanne = kleinster und größter Vorteil der vollständigen.
 	Varianten []kvVariante `json:"varianten"`
@@ -169,6 +175,19 @@ var kvVariantenDefs = []struct {
 	{"guenstigster", "Günstigstes Angebot (bzw. höchste Einspeisevergütung)", func(t kostenvergleich.Tarif) (float64, float64, float64) {
 		return t.MarktMinCtKwh, t.MarktMinGrundEur, t.MarktEinspMaxCtKwh
 	}},
+}
+
+// kvVariantenAnderesNetz beschriftet die Marktvarianten als Ersatzwerte, wenn sie aus der
+// Lieferantenzeile eines anderen Netzbereichs stammen.
+func kvVariantenAnderesNetz(v []kvVariante) {
+	for i := range v {
+		switch v[i].Key {
+		case "landesversorger":
+			v[i].Label = "Landesversorger eines anderen Netzbereichs (Ersatzwert)"
+		case "durchschnitt", "guenstigster":
+			v[i].Label += " – anderer Netzbereich (Ersatzwert)"
+		}
+	}
 }
 
 // kvVorschauCache hält EEG-weite Probeläufe je Zeitraum, damit der Vergleich für die
@@ -401,6 +420,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	elUnklar, elNurEinSatz := false, false
 
 	richtwertFehlt, einspeiseFehlt, netzFehlt, ermOffen := false, false, false, false
+	liefAnderesNetz := false // Marktwerte bzw. Richtwert aus einem anderen Netzbereich
 	var letzteRegeln *kostenvergleich.Regeln // Regeln des neuesten gerechneten Monats (Anzeige)
 	ermaessigungen := []float64{}            // je Monat verwendete Ermäßigung, ohne Doppelte
 	varSumme := map[string]kostenvergleich.Ergebnis{}
@@ -462,6 +482,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		// Kein stilles Ausweichen: Fehlen Netzwerte oder (ohne eigenen Vertrag) der
 		// Lieferanten- bzw. Einspeisepreis, wird der Monat nicht gerechnet.
 		tz, ohneNetz, lief := tarifMitNetz(tarife, mnetz, m.Format("2006-01-02"))
+		fremdLief := liefFremd(lief, mnetz) && (vertrag.LieferantCtKwh == nil || vertrag.EinspeiseCtKwh == nil)
 		if tz == nil || ohneNetz {
 			netzFehlt = true
 		}
@@ -506,6 +527,10 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 		elAbgabeFuerMitglied(&t, haushalt)
 		km.Ergebnis = kostenvergleich.Runde(kostenvergleich.Rechne(mg, t, regeln, eegBetr))
 		km.Gerechnet = true
+		if liefFremd(lief, mnetz) {
+			liefAnderesNetz = true
+			resp.RichtwertAnderesNetz = resp.RichtwertAnderesNetz || fremdLief
+		}
 		for _, d := range kvVariantenDefs {
 			ct, grund, einsp := d.preis(tz.Tarif)
 			if (mg.VerbrauchKwh > 0 && ct <= 0) || (mg.ErzeugungKwh > 0 && einsp <= 0) {
@@ -542,6 +567,13 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 	resp.Summe = kostenvergleich.Runde(resp.Summe)
 	resp.HatDaten = len(resp.Monate) > 0
 	resp.Varianten, resp.Spanne = kvVariantenAntwort(resp.Summe, vertrag.LieferantCtKwh != nil || vertrag.EinspeiseCtKwh != nil, varSumme, varFehlt, !netzFehlt && !richtwertFehlt && !einspeiseFehlt)
+	resp.LieferantAnderesNetz = liefAnderesNetz
+	if liefAnderesNetz {
+		kvVariantenAnderesNetz(resp.Varianten)
+		resp.Hinweise = append(resp.Hinweise, "Für den Netzbereich dieses Mitglieds sind keine Lieferantenwerte hinterlegt. "+
+			"Landesversorger, Durchschnitt und günstigstes Angebot stammen aus einem anderen Netzbereich der EEG (Ersatzwert). "+
+			"Lieferantenwerte für den eigenen Netzbereich abrufen oder eintragen (Einstellungen › Kostenvergleich › Lieferant und Einspeisung).")
+	}
 	resp.Von, resp.Bis = von.Format("2006-01-02"), bis.Format("2006-01-02")
 
 	// Annahmen für die Anzeige: Richtwert des neuesten verwendeten Tarifs.

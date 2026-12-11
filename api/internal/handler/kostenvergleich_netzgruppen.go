@@ -138,7 +138,12 @@ func tarifMitNetz(tarife []repository.KVTarifZeile, m kvMitgliedNetz, tag string
 	netz := tarifFuerMonat(nurZeilen(tarife, func(t repository.KVTarifZeile) bool {
 		return netzAutoritativ(t) && kvPasst(t, m) >= m.MinPasst
 	}), m, tag)
-	lief = tarifFuerMonat(nurZeilen(tarife, hatLieferant), m, tag)
+	// Lieferant und Einspeisung bevorzugt aus einer Zeile des eigenen Netzbereichs; nur wenn es
+	// keine gibt, aus der passendsten anderen (liefFremd meldet das dem Aufrufer).
+	lief = tarifFuerMonat(nurZeilen(tarife, func(t repository.KVTarifZeile) bool { return hatLieferant(t) && liefEigen(t, m) }), m, tag)
+	if lief == nil {
+		lief = tarifFuerMonat(nurZeilen(tarife, hatLieferant), m, tag)
+	}
 	switch {
 	case netz == nil && lief == nil:
 		return nil, true, nil
@@ -160,6 +165,27 @@ func tarifMitNetz(tarife []repository.KVTarifZeile, m kvMitgliedNetz, tag string
 		c.Tarif.LieferantCtKwh, c.Tarif.LieferantGrundEur, c.Tarif.EinspeiseCtKwh = 0, 0, 0
 	}
 	return &c, false, lief
+}
+
+// liefEigen: Die Lieferantenwerte der Zeile gehören zum Netzbereich des Mitglieds: Zeile für
+// einen seiner Netzbetreiber, für seinen (maßgeblichen) Netzbereich, oder die allgemeine Zeile,
+// wenn er im Hauptnetzbereich liegt. Ist der Netzbereich des Mitglieds unbekannt, lässt sich
+// nichts sagen (true).
+func liefEigen(z repository.KVTarifZeile, m kvMitgliedNetz) bool {
+	switch {
+	case m.Bereich == "":
+		return true
+	case z.Netzbetreiber != "":
+		return slices.Contains(m.NB, z.Netzbetreiber)
+	case z.Netzbereich != "":
+		return z.Netzbereich == m.Bereich
+	}
+	return m.Haupt == "" || m.Bereich == m.Haupt
+}
+
+// liefFremd: Die verwendete Lieferantenzeile stammt aus einem anderen Netzbereich (Ersatzwert).
+func liefFremd(lief *repository.KVTarifZeile, m kvMitgliedNetz) bool {
+	return lief != nil && !liefEigen(*lief, m)
 }
 
 func netzZeileFuer(tarife []repository.KVTarifZeile, s kvScope, tag string) *repository.KVTarifZeile {

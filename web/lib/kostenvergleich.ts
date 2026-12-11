@@ -43,6 +43,7 @@ export interface KVAntwort {
   einspeisung: { quelle: "mitglied" | "richtwert" | "fehlt"; ct_kwh: number };
   tarife: { id: string; quelle: string; gueltig_ab: string; netzbetreiber: string; abgerufen_am?: string; tarif: KVTarif }[];
   vertrag: KVVertrag; plz: string; netzbetreiber: string[]; datenquelle_econtrol: boolean; hinweise: string[];
+  richtwert_anderes_netz?: boolean; lieferant_anderes_netz?: boolean;
   varianten: KVVariante[]; spanne?: KVSpanne;
 }
 
