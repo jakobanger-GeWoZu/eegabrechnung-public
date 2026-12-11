@@ -384,7 +384,7 @@ Bei größeren Updates lohnt sich ein kurzer Blick in die Commit-History (`git l
 | `eda` | produktiver EDA-Worker |
 | `ponton` | PONTON X/P Messenger mit eigener Datenbank |
 | `ponton-listener` | separater PONTON-Listener (optional, zusätzlich zu `ponton`) |
-| `caddy` | Reverse Proxy mit TLS |
+| `caddy` | Reverse Proxy mit TLS; leitet alles an das Web-Frontend weiter, API und EDA-Worker bleiben intern |
 | `cloudflare` | Cloudflare Tunnel (kein offener Port nötig) |
 | `test` | Integrations-Teststack mit Mailpit und FILE-Worker |
 | `demo` | Demo-Reset-Job |

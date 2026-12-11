@@ -1,20 +1,20 @@
 # EEG Abrechnung — Caddy reverse proxy config
 # Usage: set EEG_DOMAIN to your public hostname, e.g. eeg.example.at
 # Default: localhost (for local dev)
+#
+# Alles geht an das Next.js-Frontend. Der Browser spricht nie direkt mit der Go-API:
+# Auch alle Pfade unter /api/ sind Next.js-Routen (web/app/api/, darunter die Anmeldung
+# unter /api/auth/), die serverseitig über das interne Netz an die API weiterreichen.
+# Die Go-API (Port 8080) und der EDA-Worker (Port 8081, interne Endpunkte ohne Anmeldung)
+# bleiben deshalb bewusst nicht öffentlich erreichbar. PONTON X/P liefert nichts an den
+# Worker aus; der Worker holt eingehende Nachrichten selbst beim Messenger ab.
+# Die Service-API ist ein eigener Container und wird hier nicht veröffentlicht.
 
 {$EEG_DOMAIN:localhost} {
-    # Serve the Next.js frontend
-    handle /* {
-        reverse_proxy eegabrechnung-web:3000
-    }
-
-    # Proxy API calls to the Go backend
-    handle /api/* {
-        reverse_proxy eegabrechnung-api:8080
-    }
-
-    # EDA inbound webhook (Ponton XP pushes here)
-    handle /eda/inbound {
-        reverse_proxy eegabrechnung-eda-worker:8081
-    }
+	reverse_proxy eegabrechnung-web:3000 {
+		# Besucher-Adresse für die Rate-Limits (web/lib/client-ip.ts) selbst setzen und vom
+		# Besucher mitgeschickte Werte verwerfen, sonst ließen sich die Limits umgehen.
+		header_up X-Real-IP {remote_host}
+		header_up -CF-Connecting-IP
+	}
 }

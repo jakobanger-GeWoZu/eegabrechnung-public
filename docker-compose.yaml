@@ -352,7 +352,6 @@ services:
       EEG_DOMAIN: "${EEG_DOMAIN:-localhost}"
     depends_on:
       - eegabrechnung-web
-      - eegabrechnung-api
     profiles:
       - caddy
 
