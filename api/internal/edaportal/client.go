@@ -9,8 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Fehlerarten. Die Meldungen sind für die Oberfläche gedacht und enthalten nie Token,
@@ -95,6 +97,9 @@ type Gemeinschaft struct {
 	PortalID string // {id} in den Pfaden
 	RC       string // RC/GC/CC-Nummer
 	ECID     string // 33-stellige Gemeinschafts-ID
+	// Name und Art (RC_L/RC_R), falls die Liste sie liefert (sonst leer).
+	Name string
+	Art  string
 }
 
 // Gemeinschaften listet alle Gemeinschaften, auf die das Konto Zugriff hat.
@@ -114,6 +119,8 @@ func (c *Client) Gemeinschaften(ctx context.Context) ([]Gemeinschaft, error) {
 			PortalID: textFeld(e, "id"),
 			RC:       strings.ToUpper(textFeld(e, "energy_community_id", "energyCommunityId", "name")),
 			ECID:     strings.ToUpper(textFeld(e, "ecid")),
+			Name:     gemeinschaftsName(e),
+			Art:      artAusFeldern(e),
 		}
 		if g.PortalID != "" {
 			out = append(out, g)
@@ -164,7 +171,11 @@ type FaktorEintrag struct {
 type GemeinschaftStamm struct {
 	// Name der Gemeinschaft, falls das Portal einen liefert (sonst leer; das Feld „name“
 	// ist die RC-Nummer).
-	Name        string
+	Name string
+	// Art der EEG laut Portal: RC_L (lokal), RC_R (regional) oder "" (nicht geliefert).
+	Art string
+	// Verteilungsmodell laut ECMPList des Netzbetreibers: S, D oder "" (unbekannt).
+	DisModel    string
 	Zaehlpunkte []PortalZaehlpunkt
 }
 
@@ -197,7 +208,7 @@ func (c *Client) Stammdaten(ctx context.Context, portalID string) (*Gemeinschaft
 	if !ok {
 		return nil, ErrPortalGeaendert
 	}
-	st := &GemeinschaftStamm{Name: gemeinschaftsName(kopf)}
+	st := &GemeinschaftStamm{Name: gemeinschaftsName(kopf), Art: artAusFeldern(kopf)}
 	out := make([]PortalZaehlpunkt, 0, len(liste))
 	for _, roh := range liste {
 		e, ok := roh.(map[string]any)
@@ -255,12 +266,17 @@ type NachrichtenSeite struct {
 
 // Nachrichten holt eine Seite der DATEN_CRMSG-Liste (Eingang von..bis, je einschließlich).
 func (c *Client) Nachrichten(ctx context.Context, portalID string, seite int, von, bis time.Time) (*NachrichtenSeite, error) {
+	return c.NachrichtenMitCode(ctx, portalID, MessageCodeDaten, seite, von, bis)
+}
+
+// NachrichtenMitCode holt eine Seite der Eingangsliste für einen MessageCode.
+func (c *Client) NachrichtenMitCode(ctx context.Context, portalID, code string, seite int, von, bis time.Time) (*NachrichtenSeite, error) {
 	if !PortalIDGueltig(portalID) {
 		return nil, ErrNichtGefunden
 	}
 	q := url.Values{}
 	q.Set("page", fmt.Sprint(seite))
-	q.Set("messageCode", MessageCodeDaten)
+	q.Set("messageCode", code)
 	q.Set("from", von.Format("2006-01-02"))
 	q.Set("to", bis.Format("2006-01-02"))
 	adresse := c.APIBasis + fmt.Sprintf(pfadNachrichten, url.PathEscape(portalID)) + "?" + q.Encode()
@@ -282,7 +298,7 @@ func (c *Client) Nachrichten(ctx context.Context, portalID string, seite int, vo
 		out.Gesamt = int(v)
 	}
 	for _, e := range antwort.Data {
-		if code := textFeld(e, "messageCode"); code != "" && code != MessageCodeDaten {
+		if mc := textFeld(e, "messageCode"); mc != "" && mc != code {
 			continue // das Portal hat den Filter übergangen
 		}
 		n := Nachricht{
@@ -571,11 +587,96 @@ func teilnehmerDaten(v any) Teilnehmer {
 }
 
 // gemeinschaftsName sucht einen lesbaren Namen der Gemeinschaft (nicht die RC-Nummer).
+// Die Feldnamen sind nicht belegt; gelesen werden übliche, auch in einem verschachtelten
+// Objekt (z. B. "energyCommunity").
 func gemeinschaftsName(m map[string]any) string {
-	for _, k := range []string{"title", "displayName", "communityName", "energyCommunityName", "fullName", "description", "label"} {
-		if v := textFeld(m, k); v != "" && len(v) <= 200 {
+	schluessel := []string{"title", "displayName", "display_name", "communityName", "community_name",
+		"energyCommunityName", "energy_community_name", "ecName", "ec_name", "fullName", "full_name",
+		"longName", "legalName", "companyName", "bezeichnung", "label", "description"}
+	for _, obj := range objekteFlach(m) {
+		for _, k := range schluessel {
+			v := textFeld(obj, k)
+			if v == "" || utf8.RuneCountInString(v) > 200 || keinName(v) {
+				continue
+			}
 			return v
 		}
+	}
+	return ""
+}
+
+// keinName: RC-Nummer, ECID oder Zählpunkt statt eines Namens.
+func keinName(v string) bool {
+	u := strings.ToUpper(strings.ReplaceAll(v, " ", ""))
+	return marktpartnerMuster.MatchString(u) || (strings.HasPrefix(u, "AT") && len(u) == 33 && !strings.ContainsAny(u, "-_."))
+}
+
+var marktpartnerMuster = regexp.MustCompile(`^(RC|GC|CC|PP|SC)[0-9]{4,}$`)
+
+// objekteFlach liefert das Objekt selbst und seine direkt verschachtelten Objekte
+// (eine Ebene, ohne Listen wie meterpoints).
+func objekteFlach(m map[string]any) []map[string]any {
+	out := []map[string]any{m}
+	for _, k := range []string{"energyCommunity", "energy_community", "community", "attributes", "details", "data"} {
+		if o, ok := m[k].(map[string]any); ok {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// artAusFeldern sucht, ob die Gemeinschaft lokal (RC_L) oder regional (RC_R) ist. Die
+// Feldnamen sind nicht belegt; erkannt werden Werte wie "RC_L"/"RC_R", "lokal"/"regional"
+// in Feldern, deren Name nach Art/Typ klingt, sowie Wahrheitswerte wie "isLocal".
+func artAusFeldern(m map[string]any) string {
+	for _, obj := range objekteFlach(m) {
+		for k, roh := range obj {
+			kl := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(k))
+			switch v := roh.(type) {
+			case bool:
+				switch kl {
+				case "islocal", "local", "lokal", "islokal":
+					if v {
+						return "RC_L"
+					}
+					return "RC_R"
+				case "isregional", "regional":
+					if v {
+						return "RC_R"
+					}
+					return "RC_L"
+				}
+			case string:
+				if a := artAusText(v); a != "" {
+					if a == "RC_L" || a == "RC_R" {
+						if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(v)), "RC_") || artSchluessel(kl) {
+							return a
+						}
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func artSchluessel(kl string) bool {
+	for _, t := range []string{"type", "typ", "share", "art", "scope", "area", "region", "kind", "level", "category", "kategorie", "variant"} {
+		if strings.Contains(kl, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// artAusText übersetzt einen Wert in RC_L/RC_R ("" = nicht erkannt).
+func artAusText(v string) string {
+	u := strings.ToUpper(strings.NewReplacer(" ", "", "-", "", "_", "").Replace(strings.TrimSpace(v)))
+	switch u {
+	case "RCL", "LOCAL", "LOKAL", "LOKALE", "LOKALEEEG", "LOCALEEG", "LOCALEC", "LOKALEEG":
+		return "RC_L"
+	case "RCR", "REGIONAL", "REGIONALE", "REGIONALEEEG", "REGIONALEEG", "REGIONALEC":
+		return "RC_R"
 	}
 	return ""
 }

@@ -37,6 +37,10 @@ export interface UebernahmeVorschau {
   ecid: string;
   name: string;
   gemeinschaft_typ: string;
+  /** Nur bei EEG: RC_L / RC_R laut Portal, "" = nicht geliefert. */
+  eda_share_type: "" | "RC_L" | "RC_R";
+  /** Verteilungsmodell laut Netzbetreiber: S / D, "" = unbekannt. */
+  eda_dis_model: "" | "S" | "D";
   netzbetreiber_ids: string[];
   mitglieder: UebernahmeMitglied[];
   zaehlpunkte: number;
@@ -48,6 +52,7 @@ export interface UebernahmeGemeinschaft {
   rc: string;
   ecid: string;
   gemeinschaft_typ: string;
+  name?: string;
   vorhanden_eeg_id?: string;
   vorhanden_name?: string;
 }

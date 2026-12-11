@@ -50,11 +50,15 @@ type UebernahmeMitglied struct {
 
 // Vorschau ist alles, was aus dem Portal übernommen würde.
 type Vorschau struct {
-	PortalID         string               `json:"portal_id"`
-	RC               string               `json:"rc"`
-	ECID             string               `json:"ecid"`
-	Name             string               `json:"name"`
-	Typ              string               `json:"gemeinschaft_typ"`
+	PortalID string `json:"portal_id"`
+	RC       string `json:"rc"`
+	ECID     string `json:"ecid"`
+	Name     string `json:"name"`
+	Typ      string `json:"gemeinschaft_typ"`
+	// Nur bei Typ EEG: RC_L (lokal) / RC_R (regional) laut Portal, "" = nicht geliefert.
+	EdaShareType string `json:"eda_share_type"`
+	// Verteilungsmodell laut Netzbetreiber (S/D), "" = unbekannt (dann gilt dynamisch).
+	DisModel         string               `json:"eda_dis_model"`
 	NetzbetreiberIDs []string             `json:"netzbetreiber_ids"`
 	Mitglieder       []UebernahmeMitglied `json:"mitglieder"`
 	Zaehlpunkte      int                  `json:"zaehlpunkte"`
@@ -97,6 +101,19 @@ func BaueVorschau(g Gemeinschaft, st *GemeinschaftStamm, heute time.Time) Vorsch
 		st = &GemeinschaftStamm{}
 	}
 	v.Name = st.Name
+	if v.Name == "" {
+		v.Name = g.Name
+	}
+	if v.Typ == "EEG" {
+		v.EdaShareType = st.Art
+		if v.EdaShareType == "" {
+			v.EdaShareType = g.Art
+		}
+		if v.EdaShareType == "" {
+			v.Hinweise = append(v.Hinweise, "Das Portal liefert nicht, ob die EEG lokal oder regional ist. Bitte unten auswählen.")
+		}
+	}
+	v.DisModel = st.DisModel
 
 	gesehen := map[string]bool{}
 	nb := map[string]int{}
