@@ -411,7 +411,7 @@ export default function KostenvergleichEinstellungen({ eegId, plz, isAdmin }: { 
                         <td className="text-right">{ct(z.tarif.netz_arbeit_ct_kwh)}</td>
                         <td className="text-right">{ct(z.tarif.netz_verlust_ct_kwh)}</td>
                         <td className="text-right">{eur(z.tarif.netz_fix_eur_jahr)}</td>
-                        <td className="text-right">{ct(z.tarif.elektrizitaetsabgabe_ct_kwh)}</td>
+                        <td className="text-right" title="Haushalte / Unternehmen u. ä.">{ct(z.tarif.elektrizitaetsabgabe_ct_kwh)}{z.tarif.elektrizitaetsabgabe_nicht_haushalt_ct_kwh ? <span className="block text-xs text-slate-500">sonst {ct(z.tarif.elektrizitaetsabgabe_nicht_haushalt_ct_kwh)}</span> : null}</td>
                         <td className="text-right">{z.netz_reduktion_pct == null ? <span className="text-slate-400">Regel</span> : `${zahl(z.netz_reduktion_pct)} %`}</td>
                         <td className="whitespace-nowrap text-right">
                           {isAdmin && <><button onClick={() => zeileBearbeiten(z, "netz")} className="text-blue-600 hover:underline">ändern</button>{" · "}

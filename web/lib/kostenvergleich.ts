@@ -93,7 +93,7 @@ export interface KVZugang {
 
 // Kurzbezeichnungen der Varianten für Tabellen.
 export const VARIANTE_KURZ: Record<string, string> = {
-  vertrag: "Eigener Vertrag", landesversorger: "Landesversorger", durchschnitt: "Durchschnitt", guenstigster: "Günstigstes Angebot",
+  vertrag: "Eigener Vertrag", landesversorger: "Richtwert", durchschnitt: "Durchschnitt", guenstigster: "Günstigstes Angebot",
   gerechnet: "Wie gerechnet",
 };
 
