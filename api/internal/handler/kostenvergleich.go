@@ -257,29 +257,43 @@ var kvVariantenDefs = []struct {
 }
 
 // kvVariantenBeschriften: Die Varianten heißen nur dann „Örtlicher Landesversorger“ bzw.
-// tragen den Zusatz „laut Tarifkalkulator“, wenn ihre Werte aus dem E-Control-
-// Tarifkalkulator für den eigenen Netzbereich stammen. Von Hand eingetragene Werte heißen
-// „Richtwert der EEG“, Werte eines anderen Netzbereichs „Ersatzwert“.
-func kvVariantenBeschriften(v []kvVariante, markt []kvHerkunft, anderesNetz bool) {
-	nurEControl := len(markt) > 0
-	for _, h := range markt {
-		nurEControl = nurEControl && h.Art == "econtrol"
+// tragen keinen Zusatz, wenn ihre Werte in allen Monaten aus dem E-Control-
+// Tarifkalkulator stammen: der Landesversorger nach den Herkünften von Lieferanten- und
+// Einspeisepreis (Richtwert, ohne den eigenen Vertrag des Mitglieds), Durchschnitt und
+// günstigstes Angebot nach den Marktwerten. Sonst „Richtwert der EEG“ bzw. „laut Eingabe
+// der Verwaltung“; Werte eines anderen Netzbereichs zusätzlich „Ersatzwert“.
+func kvVariantenBeschriften(v []kvVariante, lief, einsp, markt []kvHerkunft, anderesNetz bool) {
+	nurEC := func(ls ...[]kvHerkunft) bool {
+		n := 0
+		for _, l := range ls {
+			for _, h := range l {
+				if h.Art == "mitglied" {
+					continue
+				}
+				if h.Art != "econtrol" {
+					return false
+				}
+				n++
+			}
+		}
+		return n > 0
 	}
+	landesEC, marktEC := nurEC(lief, einsp), nurEC(markt)
 	for i := range v {
 		switch v[i].Key {
 		case "landesversorger":
-			if !nurEControl {
+			if !landesEC {
 				v[i].Label = "Richtwert der EEG (Lieferant laut Eingabe der Verwaltung)"
 			}
 		case "durchschnitt", "guenstigster":
-			if !nurEControl {
+			if !marktEC {
 				v[i].Label += " (laut Eingabe der Verwaltung)"
 			}
 		default:
 			continue
 		}
 		if anderesNetz {
-			if v[i].Key == "landesversorger" && nurEControl {
+			if v[i].Key == "landesversorger" && landesEC {
 				v[i].Label = "Landesversorger eines anderen Netzbereichs"
 			}
 			v[i].Label += " – Ersatzwert aus einem anderen Netzbereich"
@@ -691,7 +705,7 @@ func (h *KostenvergleichHandler) rechne(ctx context.Context, eeg *domain.EEG, me
 			resp.DatenquelleEControl = resp.DatenquelleEControl || x.Art == "econtrol"
 		}
 	}
-	kvVariantenBeschriften(resp.Varianten, resp.Quellen.Markt, liefAnderesNetz)
+	kvVariantenBeschriften(resp.Varianten, resp.Quellen.Lieferant, resp.Quellen.Einspeisung, resp.Quellen.Markt, liefAnderesNetz)
 	if liefAnderesNetz {
 		resp.hinweis("Für den Netzbereich dieses Mitglieds sind keine Lieferantenwerte hinterlegt. "+
 			"Landesversorger, Durchschnitt und günstigstes Angebot stammen aus einem anderen Netzbereich der EEG (Ersatzwert). "+

@@ -39,3 +39,29 @@ func TestKVVariantenAntwort(t *testing.T) {
 		t.Fatalf("nur landesversorger: %+v %+v", out, sp)
 	}
 }
+
+// Der Landesversorger heißt nur so, wenn Lieferanten- und Einspeisepreis in allen Monaten
+// aus dem Tarifkalkulator stammen; ein eigener Vertrag zählt dabei nicht.
+func TestVariantenBeschriftenNachHerkunft(t *testing.T) {
+	ec := kvHerkunft{Art: "econtrol"}
+	man := kvHerkunft{Art: "manuell"}
+	mit := kvHerkunft{Art: "mitglied"}
+	neu := func() []kvVariante {
+		return []kvVariante{{Key: "landesversorger", Label: "Örtlicher Landesversorger"}, {Key: "durchschnitt", Label: "Durchschnitt aller Angebote"}}
+	}
+	v := neu()
+	kvVariantenBeschriften(v, []kvHerkunft{ec, mit}, nil, []kvHerkunft{ec}, false)
+	if v[0].Label != "Örtlicher Landesversorger" || v[1].Label != "Durchschnitt aller Angebote" {
+		t.Fatalf("nur E-Control: %+v", v)
+	}
+	v = neu()
+	kvVariantenBeschriften(v, []kvHerkunft{man, ec}, nil, []kvHerkunft{ec}, false)
+	if v[0].Label == "Örtlicher Landesversorger" || v[1].Label != "Durchschnitt aller Angebote" {
+		t.Fatalf("gemischt: %+v", v)
+	}
+	v = neu()
+	kvVariantenBeschriften(v, nil, []kvHerkunft{man}, []kvHerkunft{man}, true)
+	if v[0].Label != "Richtwert der EEG (Lieferant laut Eingabe der Verwaltung) – Ersatzwert aus einem anderen Netzbereich" {
+		t.Fatalf("Einspeisung von Hand, anderes Netz: %q", v[0].Label)
+	}
+}

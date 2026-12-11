@@ -167,7 +167,7 @@ func (h *KostenvergleichHandler) rechneGesamt(ctx context.Context, eeg *domain.E
 	}
 	resp.Varianten, resp.Spanne = kvVariantenAntwort(resp.Summe, false, varSumme, fehlt, true)
 	resp.Quellen.Markt = marktQuellen
-	kvVariantenBeschriften(resp.Varianten, marktQuellen, anderesNetz)
+	kvVariantenBeschriften(resp.Varianten, resp.Quellen.Lieferant, resp.Quellen.Einspeisung, marktQuellen, anderesNetz)
 	// „Wie gerechnet“ (je Mitglied eigener Vertrag oder Richtwert) als erste Zeile.
 	if resp.AnzahlGerechnet > 0 {
 		haupt := kvVariante{Key: "gerechnet", Label: "Wie gerechnet (eigener Vertrag des Mitglieds, sonst Richtwert der EEG)",
