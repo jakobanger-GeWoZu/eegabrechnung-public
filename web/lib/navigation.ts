@@ -14,6 +14,7 @@ export type FunktionKey =
   | "werbepraemien"
   | "zusatzzaehler"
   | "eda"
+  | "eda_portal"
   | "buchhaltung"
   | "aussendungen";
 
@@ -37,12 +38,22 @@ export const FUNKTIONEN: Funktion[] = [
     beschreibung: "Mitglieder werben Mitglieder: Empfehlungscodes im Portal und Prämien auf der Rechnung (Reiter Mitglieder › Werbeprämien)." },
   { key: "zusatzzaehler", label: "Zusatzzähler", gruppe: "Mitglieder",
     beschreibung: "Manuell abgelesene Nebenzähler (z. B. Wärmepumpe) je Mitglied, als eigene Zeile auf der Rechnung." },
-  { key: "eda", label: "EDA", gruppe: "Energie",
-    beschreibung: "Datenaustausch mit dem Netzbetreiber: An- und Abmeldung, Teilnahmefaktor, Messdaten (Menüpunkt EDA, Einstellungen › EDA)." },
+  { key: "eda", label: "EDA über E-Mail-Anbindung", gruppe: "Energie",
+    beschreibung: "Offizieller Datenaustausch mit dem Netzbetreiber über das edanet-Postfach: An- und Abmeldung, Teilnahmefaktor, Messdaten per E-Mail (Menüpunkt EDA, Einstellungen › EDA über E-Mail)." },
+  { key: "eda_portal", label: "EDA-Portal (inoffiziell)", gruppe: "Energie",
+    beschreibung: "Energiedaten mit den Zugangsdaten der Gemeinschaft direkt aus dem EDA-Portal abholen, ohne Excel-Download (Karte unter Daten importieren, Einstellungen › EDA-Portal). Nutzt eine nicht offiziell dokumentierte Schnittstelle des Portals." },
   { key: "buchhaltung", label: "Buchhaltung", gruppe: "Abrechnung",
     beschreibung: "Buchhaltungsexport (DATEV/XLSX) und Einnahmen-Ausgaben-Rechnung mit UVA (Menüpunkt Buchhaltung)." },
   { key: "aussendungen", label: "Aussendungen", gruppe: "Kommunikation",
     beschreibung: "E-Mails an ausgewählte oder alle Mitglieder schreiben (Reiter E-Mails › Aussendungen)." },
+];
+
+/** Hinweise ohne Schalter auf der Seite Funktionen, je Gruppe unter den Schaltern. */
+export const FESTE_FUNKTIONEN: { gruppe: Funktion["gruppe"]; label: string; stand: string; beschreibung: string }[] = [
+  { gruppe: "Energie", label: "Excel-Import und Stammdaten", stand: "immer an",
+    beschreibung: "Energiedaten aus dem Excel-Export des EDA-Portals und Stammdaten (XLSX) einlesen (Menüpunkt Daten importieren)." },
+  { gruppe: "Energie", label: "KEP-Anbindung", stand: "in Entwicklung",
+    beschreibung: "Datenaustausch über einen Kommunikations-Endpunkt (KEP) statt E-Mail. Kommt als eigener Schalter, sobald er fertig ist." },
 ];
 
 export function funktionLabel(key: FunktionKey): string {
@@ -173,7 +184,8 @@ export const EINSTELLUNGEN: EinstellungGruppe[] = [
     { label: "Mitgliederportal", pfad: "settings", tab: "portal" },
   ] },
   { label: "Zusatzfunktionen", eintraege: [
-    { label: "EDA", pfad: "settings", tab: "eda", funktion: "eda" },
+    { label: "EDA über E-Mail", pfad: "settings", tab: "eda", funktion: "eda" },
+    { label: "EDA-Portal", pfad: "settings", tab: "eda-portal", funktion: "eda_portal" },
     { label: "Buchhaltung (E/A)", pfad: "ea/settings", funktion: "buchhaltung" },
     { label: "Now-Cast", pfad: "settings", tab: "nowcast", nurNowcast: true },
   ] },

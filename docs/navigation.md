@@ -41,7 +41,7 @@ Jede Funktion, die nicht jede Gemeinschaft braucht, bekommt einen Schalter unter
 - Der Schalter steht in der Gruppe, zu der die Funktion in der Seitenleiste gehört (Mitglieder, Energie, Abrechnung, Kommunikation), mit einem Satz, was sie tut.
 - **Ausgeschaltet heißt nur ausgeblendet:** Menüpunkt, Reiter, Einstellungs-Eintrag, Hinweise unter „Zu tun“ und Elemente auf Detailseiten verschwinden. Daten bleiben, die API bleibt, die Abrechnung ändert sich nicht.
 - Wer eine ausgeblendete Seite direkt aufruft, sieht einen Hinweis „ausgeschaltet“ mit Link zum Einschalten, keine Fehlerseite.
-- **Ausschalten nur erlauben, wenn im Hintergrund nichts weiterläuft**, das man dann nicht mehr sieht. Beispiel: EDA lässt sich nur ausschalten, solange keine EDA-Zugangsdaten gespeichert sind. Ist das nicht erfüllt, ist der Schalter gesperrt und sagt, warum.
+- **Ausschalten nur erlauben, wenn im Hintergrund nichts weiterläuft**, das man dann nicht mehr sieht. Beispiel: „EDA über E-Mail-Anbindung“ lässt sich nur ausschalten, solange keine EDA-Zugangsdaten gespeichert sind, „EDA-Portal (inoffiziell)“ nur, solange der Portal-Zugang nicht aktiv ist. Ist das nicht erfüllt, ist der Schalter gesperrt und sagt, warum.
 - Funktionen ohne Bedeutung für eine einzelne EEG (z. B. App-Schnittstelle) bleiben Server-Schalter (Umgebungsvariable) und erscheinen dann nicht unter „Funktionen“.
 - Ein Bereich verschwindet nur dann ganz aus der Seitenleiste, wenn alle seine Reiter ausgeblendet sind oder der Bereich selbst eine Funktion ist (z. B. EDA, Buchhaltung).
 
@@ -54,7 +54,7 @@ Beim Klick auf „Einstellungen“ zeigt die Seitenleiste nur die Einstellungen,
 | Gemeinschaft | Allgemein, Funktionen | selten |
 | Abrechnung | Rechnungen, Rechnungsdesign, SEPA, Auto-Abrechnung, Lücken-Alarm | selten |
 | Kommunikation | Rechnungs-E-Mail, Onboarding, Dokumente, Mitgliederportal | selten |
-| **Zusatzfunktionen** | je eingeschaltete Funktion ein Eintrag (EDA, Buchhaltung (E/A), Now-Cast, …) | **ja, hier kommt Neues hin** |
+| **Zusatzfunktionen** | je eingeschaltete Funktion ein Eintrag (EDA über E-Mail, EDA-Portal, Buchhaltung (E/A), Now-Cast, …) | **ja, hier kommt Neues hin** |
 | System | System, Diagrammfarben, Messwerte-Debug | selten |
 
 Regeln:
@@ -86,7 +86,8 @@ Regeln:
 - **Ausgeblendete Seiten:** `bereich-rahmen.tsx` zeigt bei Direktaufruf den Hinweis „ausgeschaltet“ mit Link zum Einschalten, statt der Seite. Die Seiten selbst brauchen dafür nichts.
 - **Elemente auf Detailseiten:** Die Seite fragt den Stand selbst ab (`standAus(await ladeFunktionen(token, eegId))` aus `lib/funktionen.ts`) und blendet ihre Abschnitte aus, z. B. die EDA-Abschnitte auf den Zählpunkt-Seiten.
 - **Zahlen im Menü:** Etwas, das wartet, darf als kleine Zahl neben Menüpunkt und Reiter stehen (`ZahlMarke`, Beispiel wartende Beitritte in `lib/offene-beitritte.tsx`), nur solange die Funktion eingeschaltet ist.
-- Ausblenden ist nur Darstellung: Die API prüft die Schalter nicht (außer EDA-Ausschalten mit gespeicherten Zugangsdaten → 409).
+- Ausblenden ist nur Darstellung: Die API prüft die Schalter nicht (außer EDA-Ausschalten mit gespeicherten Zugangsdaten bzw. aktivem Portal-Zugang → 409).
+- **Wege zu den Energiedaten** stehen unter Funktionen › Energie getrennt: Excel-Import und Stammdaten immer an (kein Schalter), „EDA über E-Mail-Anbindung“ und „EDA-Portal (inoffiziell)“ je ein Schalter. Den Portal-Schalter gibt es nur mit `EDA_PORTAL_ENABLED=true`. Ein künftiger Weg (z. B. KEP) bekommt einen eigenen Schlüssel, bis dahin steht er als Hinweis „in Entwicklung“ (`FESTE_FUNKTIONEN`).
 
 ## 8. Checkliste für jeden Pull Request mit neuer Seite oder Funktion
 

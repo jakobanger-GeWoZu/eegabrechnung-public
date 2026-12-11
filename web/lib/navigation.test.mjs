@@ -33,7 +33,8 @@ test("Einstellungsseiten gehören nicht zu einem Bereich", () => {
   assert.ok(!istEinstellungsseite("settings/email-log"));
   assert.ok(!istEinstellungsseite("members"));
   assert.equal(findeEinstellung("settings", null).label, "Allgemein");
-  assert.equal(findeEinstellung("settings", "eda").label, "EDA");
+  assert.equal(findeEinstellung("settings", "eda").label, "EDA über E-Mail");
+  assert.equal(findeEinstellung("settings", "eda-portal").label, "EDA-Portal");
   assert.equal(findeEinstellung("settings", "auswertungen").label, "Diagrammfarben");
   assert.equal(findeEinstellung("settings/funktionen", null).label, "Funktionen");
   assert.equal(findeEinstellung("ea/settings", null).label, "Buchhaltung (E/A)");

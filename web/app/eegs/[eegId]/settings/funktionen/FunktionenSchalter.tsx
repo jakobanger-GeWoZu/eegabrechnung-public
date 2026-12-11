@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { FUNKTIONEN, type Funktion } from "@/lib/navigation";
+import { FESTE_FUNKTIONEN, FUNKTIONEN, type Funktion } from "@/lib/navigation";
 import { FUNKTIONEN_GEAENDERT, type FunktionStatus } from "@/lib/funktionen";
 
 export default function FunktionenSchalter({ eegId, start }: { eegId: string; start: FunktionStatus[] }) {
@@ -46,7 +46,8 @@ export default function FunktionenSchalter({ eegId, start }: { eegId: string; st
         <div key={g} className="bg-white rounded-xl border border-slate-200 p-6">
           <h2 className="text-base font-semibold text-slate-900 mb-2">{g}</h2>
           <div className="divide-y divide-slate-100">
-            {FUNKTIONEN.filter((f) => f.gruppe === g).map((f) => (
+            {/* Schalter, die der Server nicht liefert (z. B. EDA-Portal ohne EDA_PORTAL_ENABLED), fehlen. */}
+            {FUNKTIONEN.filter((f) => f.gruppe === g && stand.some((x) => x.key === f.key)).map((f) => (
               <Zeile
                 key={f.key}
                 f={f}
@@ -54,6 +55,15 @@ export default function FunktionenSchalter({ eegId, start }: { eegId: string; st
                 laeuft={laeuft === f.key}
                 onChange={(aktiv) => schalten(f.key, aktiv)}
               />
+            ))}
+            {FESTE_FUNKTIONEN.filter((h) => h.gruppe === g).map((h) => (
+              <div key={h.label} className="flex items-start justify-between gap-4 py-3">
+                <p className="text-sm text-slate-800">
+                  <span className="font-medium">{h.label}</span>
+                  <span className="block text-xs text-slate-500 mt-0.5">{h.beschreibung}</span>
+                </p>
+                <span className="flex-shrink-0 mt-0.5 px-2 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-600">{h.stand}</span>
+              </div>
             ))}
           </div>
         </div>

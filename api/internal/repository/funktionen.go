@@ -57,6 +57,25 @@ func (r *EEGRepository) FunktionsSpalten(ctx context.Context, eegID uuid.UUID) (
 	return werbepraemien, zusatzzaehler, edaZugang, nil
 }
 
+// EDAPortalZugangAktiv reports whether the EEG has an active EDA-Portal access
+// (eda_portal_zugang.aktiv). The table comes from the EDA-Portal-Abruf (own branch,
+// EDA_PORTAL_ENABLED); without it the answer is false, so this branch stays mergeable alone.
+func (r *EEGRepository) EDAPortalZugangAktiv(ctx context.Context, eegID uuid.UUID) (bool, error) {
+	var vorhanden bool
+	if err := r.db.QueryRow(ctx, `SELECT to_regclass('eda_portal_zugang') IS NOT NULL`).Scan(&vorhanden); err != nil {
+		return false, fmt.Errorf("check eda_portal_zugang: %w", err)
+	}
+	if !vorhanden {
+		return false, nil
+	}
+	var aktiv bool
+	err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM eda_portal_zugang WHERE eeg_id = $1 AND aktiv)`, eegID).Scan(&aktiv)
+	if err != nil {
+		return false, fmt.Errorf("get eda_portal_zugang: %w", err)
+	}
+	return aktiv, nil
+}
+
 // SetWerbepraemienAktiv switches eegs.referral_enabled (keeps the bonus amount).
 func (r *EEGRepository) SetWerbepraemienAktiv(ctx context.Context, eegID uuid.UUID, aktiv bool) error {
 	if _, err := r.db.Exec(ctx, `UPDATE eegs SET referral_enabled = $2 WHERE id = $1`, eegID, aktiv); err != nil {

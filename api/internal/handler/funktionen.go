@@ -8,14 +8,19 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+
+	"github.com/google/uuid"
 )
 
 // funktionDef describes one switch. Standard gilt, solange für die EEG keine Zeile in
 // eeg_funktionen steht (neue EEGs). Werbeprämien und Zusatzzähler liegen in eigenen
 // Spalten der eegs-Tabelle und haben deshalb keinen Standard hier.
+// NurMitEDAPortal: nur in der Liste, wenn die Installation den EDA-Portal-Abruf
+// eingeschaltet hat (EDA_PORTAL_ENABLED=true), sonst gibt es den Schalter nicht.
 type funktionDef struct {
-	Key      string
-	Standard bool
+	Key             string
+	Standard        bool
+	NurMitEDAPortal bool
 }
 
 // funktionenDefs ist die Liste aller Schalter. Neue optionale Funktion: hier eintragen
@@ -25,12 +30,28 @@ var funktionenDefs = []funktionDef{
 	{Key: "mehrfachteilnahme", Standard: false},
 	{Key: "werbepraemien"},
 	{Key: "zusatzzaehler"},
+	// EDA über die E-Mail-Anbindung (edanet): Prozesse, Nachrichten, Messdaten per Mail.
 	{Key: "eda", Standard: false},
+	// EDA-Portal (inoffiziell): Energiedaten über die Web-API des EDA-Portals abholen.
+	// Der Abruf selbst kommt aus einem eigenen Zweig (EDA_PORTAL_ENABLED); ohne ihn fehlt
+	// der Schalter. Excel-Import und Stammdaten sind immer verfügbar und haben keinen Schalter.
+	{Key: "eda_portal", Standard: false, NurMitEDAPortal: true},
 	{Key: "buchhaltung", Standard: false},
 	{Key: "aussendungen", Standard: true},
 }
 
-const edaGesperrtGrund = "EDA lässt sich nur ausschalten, solange keine EDA-Zugangsdaten gespeichert sind (Einstellungen › EDA)."
+const edaGesperrtGrund = "Die E-Mail-Anbindung lässt sich nur ausschalten, solange keine EDA-Zugangsdaten gespeichert sind (Einstellungen › EDA über E-Mail)."
+const edaPortalGesperrtGrund = "Das EDA-Portal lässt sich nur ausschalten, solange der Portal-Zugang aktiv ist (Einstellungen › EDA-Portal)."
+
+func edaPortalVerfuegbar() bool { return os.Getenv("EDA_PORTAL_ENABLED") == "true" }
+
+// funktionsLage sind die Werte außerhalb von eeg_funktionen, die in die Schalter einfließen.
+type funktionsLage struct {
+	Werbepraemien, Zusatzzaehler bool
+	EDAZugang                    bool // EDA-Zugangsdaten (IMAP/SMTP) gespeichert
+	EDAPortalVerfuegbar          bool // EDA_PORTAL_ENABLED=true
+	EDAPortalZugang              bool // Portal-Zugang der EEG aktiv
+}
 
 type funktionStatus struct {
 	Key      string `json:"key"`
@@ -45,17 +66,21 @@ type funktionenAntwort struct {
 }
 
 // berechneFunktionen fasst gespeicherte Schalter, eigene Spalten und Standards zusammen.
-// EDA mit gespeicherten Zugangsdaten gilt immer als eingeschaltet und ist gesperrt,
-// damit nichts im Hintergrund läuft, das man nicht mehr sieht.
-func berechneFunktionen(gespeichert map[string]bool, werbepraemien, zusatzzaehler, edaZugang bool) []funktionStatus {
+// EDA (E-Mail) mit gespeicherten Zugangsdaten und das EDA-Portal mit aktivem Zugang
+// gelten immer als eingeschaltet und sind gesperrt, damit nichts im Hintergrund läuft,
+// das man nicht mehr sieht.
+func berechneFunktionen(gespeichert map[string]bool, l funktionsLage) []funktionStatus {
 	out := make([]funktionStatus, 0, len(funktionenDefs))
 	for _, d := range funktionenDefs {
+		if d.NurMitEDAPortal && !l.EDAPortalVerfuegbar {
+			continue
+		}
 		s := funktionStatus{Key: d.Key}
 		switch d.Key {
 		case "werbepraemien":
-			s.Aktiv = werbepraemien
+			s.Aktiv = l.Werbepraemien
 		case "zusatzzaehler":
-			s.Aktiv = zusatzzaehler
+			s.Aktiv = l.Zusatzzaehler
 		default:
 			aktiv, ok := gespeichert[d.Key]
 			if !ok {
@@ -63,10 +88,11 @@ func berechneFunktionen(gespeichert map[string]bool, werbepraemien, zusatzzaehle
 			}
 			s.Aktiv = aktiv
 		}
-		if d.Key == "eda" && edaZugang {
-			s.Aktiv = true
-			s.Gesperrt = true
-			s.Grund = edaGesperrtGrund
+		if d.Key == "eda" && l.EDAZugang {
+			s.Aktiv, s.Gesperrt, s.Grund = true, true, edaGesperrtGrund
+		}
+		if d.Key == "eda_portal" && l.EDAPortalZugang {
+			s.Aktiv, s.Gesperrt, s.Grund = true, true, edaPortalGesperrtGrund
 		}
 		out = append(out, s)
 	}
@@ -75,7 +101,7 @@ func berechneFunktionen(gespeichert map[string]bool, werbepraemien, zusatzzaehle
 
 func istFunktion(key string) bool {
 	for _, d := range funktionenDefs {
-		if d.Key == key {
+		if d.Key == key && (!d.NurMitEDAPortal || edaPortalVerfuegbar()) {
 			return true
 		}
 	}
@@ -94,15 +120,26 @@ func (h *EEGHandler) GetFunktionen(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "query error", http.StatusInternalServerError)
 		return
 	}
-	werbe, zusatz, edaZugang, err := h.eegRepo.FunktionsSpalten(r.Context(), eeg.ID)
+	lage, err := h.funktionsLage(r, eeg.ID)
 	if err != nil {
 		jsonError(w, "query error", http.StatusInternalServerError)
 		return
 	}
 	jsonOK(w, funktionenAntwort{
-		Funktionen:        berechneFunktionen(gespeichert, werbe, zusatz, edaZugang),
+		Funktionen:        berechneFunktionen(gespeichert, lage),
 		NowcastVerfuegbar: os.Getenv("NOWCAST_ENABLED") == "true",
 	})
+}
+
+func (h *EEGHandler) funktionsLage(r *http.Request, eegID uuid.UUID) (funktionsLage, error) {
+	l := funktionsLage{EDAPortalVerfuegbar: edaPortalVerfuegbar()}
+	var err error
+	l.Werbepraemien, l.Zusatzzaehler, l.EDAZugang, err = h.eegRepo.FunktionsSpalten(r.Context(), eegID)
+	if err != nil || !l.EDAPortalVerfuegbar {
+		return l, err
+	}
+	l.EDAPortalZugang, err = h.eegRepo.EDAPortalZugangAktiv(r.Context(), eegID)
+	return l, err
 }
 
 // PutFunktion handles PUT /api/v1/eegs/{eegID}/funktionen — same access as the EEG
@@ -129,14 +166,18 @@ func (h *EEGHandler) PutFunktion(w http.ResponseWriter, r *http.Request) {
 	case "zusatzzaehler":
 		err = h.eegRepo.SetZusatzzaehlerAktiv(ctx, eeg.ID, *body.Aktiv)
 	default:
-		if body.Key == "eda" && !*body.Aktiv {
-			_, _, edaZugang, qerr := h.eegRepo.FunktionsSpalten(ctx, eeg.ID)
+		if (body.Key == "eda" || body.Key == "eda_portal") && !*body.Aktiv {
+			lage, qerr := h.funktionsLage(r, eeg.ID)
 			if qerr != nil {
 				jsonError(w, "query error", http.StatusInternalServerError)
 				return
 			}
-			if edaZugang {
+			if body.Key == "eda" && lage.EDAZugang {
 				jsonError(w, edaGesperrtGrund, http.StatusConflict)
+				return
+			}
+			if body.Key == "eda_portal" && lage.EDAPortalZugang {
+				jsonError(w, edaPortalGesperrtGrund, http.StatusConflict)
 				return
 			}
 		}
