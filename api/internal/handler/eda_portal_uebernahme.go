@@ -11,11 +11,13 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lutzerb/eegabrechnung/internal/auth"
 	"github.com/lutzerb/eegabrechnung/internal/domain"
 	"github.com/lutzerb/eegabrechnung/internal/edaportal"
@@ -27,13 +29,14 @@ type EDAPortalUebernahmeHandler struct {
 	eegRepo        *repository.EEGRepository
 	memberRepo     *repository.MemberRepository
 	meterPointRepo *repository.MeterPointRepository
+	participRepo   *repository.ParticipationRepository
 	dienst         *edaportal.Dienst
 	// heute liefert den Wiener Kalendertag (Tests setzen ihn fest).
 	heute func() time.Time
 }
 
-func NewEDAPortalUebernahmeHandler(repo *repository.EDAPortalRepository, eegRepo *repository.EEGRepository, memberRepo *repository.MemberRepository, meterPointRepo *repository.MeterPointRepository, dienst *edaportal.Dienst) *EDAPortalUebernahmeHandler {
-	return &EDAPortalUebernahmeHandler{repo: repo, eegRepo: eegRepo, memberRepo: memberRepo, meterPointRepo: meterPointRepo, dienst: dienst, heute: heuteWienTag}
+func NewEDAPortalUebernahmeHandler(repo *repository.EDAPortalRepository, eegRepo *repository.EEGRepository, memberRepo *repository.MemberRepository, meterPointRepo *repository.MeterPointRepository, participRepo *repository.ParticipationRepository, dienst *edaportal.Dienst) *EDAPortalUebernahmeHandler {
+	return &EDAPortalUebernahmeHandler{repo: repo, eegRepo: eegRepo, memberRepo: memberRepo, meterPointRepo: meterPointRepo, participRepo: participRepo, dienst: dienst, heute: heuteWienTag}
 }
 
 var wienZone = func() *time.Location {
@@ -324,6 +327,26 @@ func (h *EDAPortalUebernahmeHandler) Anlegen(w http.ResponseWriter, r *http.Requ
 	for _, m := range req.Mitglieder {
 		eingaben[m.Schluessel] = m
 	}
+	// Gewählte Mitglieder vorab bestimmen: Ein Zählpunkt darf in der EEG nur einmal aktiv
+	// sein. Liefert das Portal ihn bei zwei Teilnehmern, muss einer abgewählt werden;
+	// sonst würde das Anlegen erst mittendrin am eindeutigen Index scheitern.
+	var auswahl []edaportal.UebernahmeMitglied
+	for _, m := range v.Mitglieder {
+		if e, gewaehlt := eingaben[m.Schluessel]; gewaehlt && !e.Uebernehmen {
+			continue
+		}
+		auswahl = append(auswahl, m)
+	}
+	if doppelt := edaportal.DoppeltAktiv(auswahl); len(doppelt) > 0 {
+		zps := make([]string, 0, len(doppelt))
+		for zp := range doppelt {
+			zps = append(zps, zp)
+		}
+		sort.Strings(zps)
+		jsonError(w, "Der Zählpunkt "+zps[0]+" ist bei mehreren ausgewählten Mitgliedern aktiv ("+strings.Join(doppelt[zps[0]], ", ")+
+			"). Ein Zählpunkt darf nur einmal aktiv sein: bitte eines dieser Mitglieder abwählen.", http.StatusConflict)
+		return
+	}
 
 	eeg := &domain.EEG{
 		OrganizationID:    claims.OrganizationID,
@@ -347,13 +370,17 @@ func (h *EDAPortalUebernahmeHandler) Anlegen(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	// Ab hier: bei jedem Fehler die halb angelegte EEG wieder entfernen.
-	aufraeumen := func(grund string, err error) {
+	entfernen := func(grund string, err error) {
 		slog.Error("eda portal takeover failed, removing EEG", "step", grund, "eeg_id", eeg.ID, "error", err)
 		if derr := h.eegRepo.Delete(context.WithoutCancel(ctx), eeg.ID, claims.OrganizationID); derr != nil {
 			slog.Error("eda portal takeover: cleanup failed", "eeg_id", eeg.ID, "error", derr)
 		}
+	}
+	aufraeumen := func(grund string, err error) {
+		entfernen(grund, err)
 		jsonError(w, "Die Übernahme ist fehlgeschlagen ("+grund+"). Es wurde nichts angelegt.", http.StatusInternalServerError)
 	}
+	shareTypeTeilnahme := h.eegRepo.ResolveShareType(ctx, eeg)
 
 	type offen struct {
 		memberID uuid.UUID
@@ -361,11 +388,8 @@ func (h *EDAPortalUebernahmeHandler) Anlegen(w http.ResponseWriter, r *http.Requ
 	}
 	var zps []offen
 	mitglieder := 0
-	for _, m := range v.Mitglieder {
+	for _, m := range auswahl {
 		e, gewaehlt := eingaben[m.Schluessel]
-		if gewaehlt && !e.Uebernehmen {
-			continue
-		}
 		name1, name2, email, strasse, plz, ort := m.Name1, m.Name2, m.Email, m.Strasse, m.Plz, m.Ort
 		if gewaehlt {
 			name1, name2 = kurz(e.Name1, 200), kurz(e.Name2, 200)
@@ -426,11 +450,13 @@ func (h *EDAPortalUebernahmeHandler) Anlegen(w http.ResponseWriter, r *http.Requ
 				Energierichtung:     o.z.Richtung,
 				Verteilungsmodell:   "DYNAMIC",
 				ZugeteilteMenugePct: o.z.Faktor,
-				Status:              "ACTIVATED",
-				Strasse:             o.z.Strasse,
-				Plz:                 o.z.Plz,
-				Ort:                 o.z.Ort,
-				ConsentID:           o.z.ConsentID,
+				// Noch nicht angemeldet (ohne „Registriert seit“): „Neu“ wie beim manuellen
+				// Anlegen, erst mit Anmeldedatum „Aktiviert“.
+				Status:    "NEW",
+				Strasse:   o.z.Strasse,
+				Plz:       o.z.Plz,
+				Ort:       o.z.Ort,
+				ConsentID: o.z.ConsentID,
 			}
 			if o.z.Anlage != "" && o.z.Richtung == "GENERATION" {
 				anlage := o.z.Anlage
@@ -438,10 +464,35 @@ func (h *EDAPortalUebernahmeHandler) Anlegen(w http.ResponseWriter, r *http.Requ
 			}
 			if d, ok := datum(o.z.RegistriertSeit); ok {
 				mp.RegistriertSeit = &d
+				mp.Status = "ACTIVATED"
 			}
 			if err := h.meterPointRepo.Create(ctx, mp); err != nil {
+				var pgErr *pgconn.PgError
+				if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+					entfernen("Zählpunkt doppelt", err)
+					jsonError(w, "Der Zählpunkt "+mp.Zaehlpunkt+" wäre doppelt aktiv. Bitte eines der Mitglieder mit diesem Zählpunkt abwählen. Es wurde nichts angelegt.", http.StatusConflict)
+					return
+				}
 				aufraeumen("Zählpunkt", err)
 				return
+			}
+			if verlauf := edaportal.MehrfachteilnahmeVerlauf(o.z); len(verlauf) > 0 && h.participRepo != nil {
+				abschnitte := make([]repository.FaktorAbschnitt, 0, len(verlauf))
+				for _, f := range verlauf {
+					von, ok := datum(f.Von)
+					if !ok {
+						continue
+					}
+					a := repository.FaktorAbschnitt{Von: von, Faktor: f.Faktor}
+					if b, ok := datum(f.Bis); ok {
+						a.Bis = &b
+					}
+					abschnitte = append(abschnitte, a)
+				}
+				if err := h.participRepo.InsertImportedHistory(ctx, eeg.ID, mp.ID, shareTypeTeilnahme, abschnitte, "Übernahme aus dem EDA-Portal"); err != nil {
+					aufraeumen("Teilnahmefaktor", err)
+					return
+				}
 			}
 			if mp.ConsentID != "" {
 				if err := h.meterPointRepo.UpdateConsentID(ctx, mp.ID, mp.ConsentID); err != nil {
@@ -485,8 +536,9 @@ func (h *EDAPortalUebernahmeHandler) Anlegen(w http.ResponseWriter, r *http.Requ
 			antwort["abruf_id"] = a.ID.String()
 		}
 	}
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	jsonOK(w, antwort)
+	_ = json.NewEncoder(w).Encode(antwort)
 }
 
 func datum(s string) (time.Time, bool) {

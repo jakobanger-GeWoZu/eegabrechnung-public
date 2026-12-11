@@ -1,6 +1,7 @@
 package edaportal
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -110,5 +111,64 @@ func TestECIDPasstZuRC(t *testing.T) {
 		if got := ECIDPasstZuRC(c.ecid, c.rc); got != c.ok {
 			t.Errorf("%q/%q: %v, erwartet %v", c.ecid, c.rc, got, c.ok)
 		}
+	}
+}
+
+func TestMehrfachteilnahmeVerlauf(t *testing.T) {
+	// Nur 100 %: keine Mehrfachteilnahme.
+	if v := MehrfachteilnahmeVerlauf(UebernahmeZaehlpunkt{FaktorVerlauf: []FaktorEintrag{{Von: "2026-05-01", Faktor: 100}}}); v != nil {
+		t.Fatalf("100 %%: %v", v)
+	}
+	// 60 % offen.
+	v := MehrfachteilnahmeVerlauf(UebernahmeZaehlpunkt{FaktorVerlauf: []FaktorEintrag{{Von: "2026-05-01", Faktor: 60}}})
+	if len(v) != 1 || v[0].Faktor != 60 || v[0].Bis != "" {
+		t.Fatalf("60 %%: %v", v)
+	}
+	// Verlauf 100 → 50, erster Abschnitt offen gemeldet und unsortiert, ungültiger Faktor fällt weg.
+	v = MehrfachteilnahmeVerlauf(UebernahmeZaehlpunkt{FaktorVerlauf: []FaktorEintrag{
+		{Von: "2026-08-01", Faktor: 50},
+		{Von: "2026-05-01", Faktor: 100},
+		{Von: "2026-04-01", Bis: "2026-04-30", Faktor: 0},
+	}})
+	if len(v) != 2 || v[0].Von != "2026-05-01" || v[0].Bis != "2026-07-31" || v[1].Faktor != 50 || v[1].Bis != "" {
+		t.Fatalf("Verlauf: %+v", v)
+	}
+}
+
+func TestBaueVorschauDoppelterZaehlpunkt(t *testing.T) {
+	nein := false
+	heute := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	zp := "AT0020000000000000000000020089835"
+	st := &GemeinschaftStamm{Zaehlpunkte: []PortalZaehlpunkt{
+		{Zaehlpunkt: zp, Erzeuger: &nein, Person: Teilnehmer{Vorname: "Anna", Nachname: "Alt"},
+			Faktoren: []FaktorEintrag{{Von: "2026-05-01", Faktor: 100}}},
+		{Zaehlpunkt: zp, Erzeuger: &nein, Person: Teilnehmer{Vorname: "Bernd", Nachname: "Neu"},
+			Faktoren: []FaktorEintrag{{Von: "2026-06-01", Faktor: 100}}},
+	}}
+	v := BaueVorschau(Gemeinschaft{PortalID: "AbCd", RC: "RC105970"}, st, heute)
+	if len(v.Mitglieder) != 2 {
+		t.Fatalf("%d Mitglieder", len(v.Mitglieder))
+	}
+	d := DoppeltAktiv(v.Mitglieder)
+	if len(d[zp]) != 2 {
+		t.Fatalf("doppelt: %v", d)
+	}
+	gefunden := false
+	for _, h := range v.Hinweise {
+		if strings.Contains(h, zp) && strings.Contains(h, "abwählen") {
+			gefunden = true
+		}
+	}
+	if !gefunden {
+		t.Fatalf("Hinweis fehlt: %v", v.Hinweise)
+	}
+	for _, m := range v.Mitglieder {
+		if len(m.Zaehlpunkte[0].Hinweise) == 0 || !strings.Contains(strings.Join(m.Zaehlpunkte[0].Hinweise, " "), "doppelt") {
+			t.Fatalf("Zählpunkt-Hinweis fehlt: %v", m.Zaehlpunkte[0].Hinweise)
+		}
+	}
+	// Ein Mitglied abgewählt: nichts mehr doppelt.
+	if d := DoppeltAktiv(v.Mitglieder[:1]); len(d) != 0 {
+		t.Fatalf("nach Abwahl: %v", d)
 	}
 }
