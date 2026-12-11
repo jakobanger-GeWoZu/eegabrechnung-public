@@ -65,6 +65,11 @@ type EEGBackup struct {
 	Invoices        []domain.Invoice               `json:"invoices"`
 	Participations  []domain.EEGMeterParticipation `json:"participations"`
 	Readings        []domain.EnergyReading         `json:"readings"`
+
+	// XlsxZeitWien: Excel-Werte (source 'xlsx') tragen den echten Zeitpunkt (seit Migration
+	// 20261203150000_xlsx_zeitstempel_wien). Fehlt das Feld, stammt die Datei aus der Zeit
+	// davor; ihre Excel-Werte werden beim Restore wie in der Migration verschoben.
+	XlsxZeitWien bool `json:"xlsx_zeit_wien,omitempty"`
 }
 
 // BackupHandler handles EEG data export and restore.
@@ -296,6 +301,7 @@ func (h *BackupHandler) Export(w http.ResponseWriter, r *http.Request) {
 			val  any
 		}{
 			{"included", included},
+			{"xlsx_zeit_wien", true},
 			{"eeg", eeg},
 			{"members", members},
 			{"meter_points", meterPoints},
@@ -851,22 +857,42 @@ func (h *BackupHandler) restoreInTx(ctx context.Context, targetEEGID, backupEEGI
 		if err := requireOwned(ctx, tx, "meter_points", targetEEGID, ids); err != nil {
 			return summary, fmt.Errorf("readings: meter_point_id: %w", err)
 		}
+		// Ältere Sicherungen (ohne xlsx_zeit_wien) enthalten Excel-Werte noch mit der
+		// Wiener Wanduhrzeit als UTC. Sie werden wie in der Migration
+		// 20261203150000_xlsx_zeitstempel_wien verschoben und erst nach den übrigen
+		// Werten eingefügt, damit bei gleichem Zeitpunkt der Wert der anderen Quelle bleibt.
+		insertReading := func(rd domain.EnergyReading, src string, shift bool) error {
+			qual := rd.Quality
+			if qual == "" {
+				qual = "L0"
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO energy_readings
+				(meter_point_id, ts, wh_total, wh_community, wh_self, source, quality)
+				VALUES ($1, CASE WHEN $8::bool
+				                 THEN ($2::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Vienna'
+				                 ELSE $2::timestamptz END,
+				        $3,$4,$5,$6,$7)
+				ON CONFLICT (meter_point_id, ts) DO NOTHING`,
+				rd.MeterPointID, rd.Ts, rd.WhTotal, rd.WhCommunity, rd.WhSelf, src, qual, shift,
+			)
+			return err
+		}
+		var legacyXlsx []domain.EnergyReading
 		for _, rd := range backup.Readings {
 			src := rd.Source
 			if src == "" {
 				src = "xlsx"
 			}
-			qual := rd.Quality
-			if qual == "" {
-				qual = "L0"
+			if src == "xlsx" && !backup.XlsxZeitWien {
+				legacyXlsx = append(legacyXlsx, rd)
+				continue
 			}
-			_, err = tx.Exec(ctx, `INSERT INTO energy_readings
-				(meter_point_id, ts, wh_total, wh_community, wh_self, source, quality)
-				VALUES ($1,$2,$3,$4,$5,$6,$7)
-				ON CONFLICT (meter_point_id, ts) DO NOTHING`,
-				rd.MeterPointID, rd.Ts, rd.WhTotal, rd.WhCommunity, rd.WhSelf, src, qual,
-			)
-			if err != nil {
+			if err := insertReading(rd, src, false); err != nil {
+				return summary, fmt.Errorf("insert reading: %w", err)
+			}
+		}
+		for _, rd := range legacyXlsx {
+			if err := insertReading(rd, "xlsx", true); err != nil {
 				return summary, fmt.Errorf("insert reading: %w", err)
 			}
 		}
