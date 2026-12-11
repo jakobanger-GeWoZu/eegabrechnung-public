@@ -62,7 +62,7 @@ func TestParseEnergieDaten_FormatA_Timestamps(t *testing.T) {
 			earliest = r.Ts
 		}
 	}
-	expected := time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)
+	expected := time.Date(2023, 1, 1, 0, 0, 0, 0, importLoc) // Wiener Ortszeit wie im Export
 	if !earliest.Equal(expected) {
 		t.Errorf("expected earliest timestamp %v, got %v", expected, earliest)
 	}
@@ -76,7 +76,7 @@ func TestParseEnergieDaten_FormatA_Values(t *testing.T) {
 
 	// From inspection, first data row (01.01.2023 00:00:00) for AT0099990000000000000000000020100:
 	// wh_total=0.004, wh_community=0.000727, wh_self=0.000727
-	target := time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)
+	target := time.Date(2023, 1, 1, 0, 0, 0, 0, importLoc) // Wiener Ortszeit wie im Export
 	targetMeter := "AT0099990000000000000000000020100"
 
 	for _, r := range rows {
@@ -147,7 +147,7 @@ func TestParseEnergieDaten_FormatB_Timestamps(t *testing.T) {
 			earliest = r.Ts
 		}
 	}
-	expected := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	expected := time.Date(2026, 1, 1, 0, 0, 0, 0, importLoc) // Wiener Ortszeit wie im Export
 	if !earliest.Equal(expected) {
 		t.Errorf("expected earliest timestamp %v, got %v", expected, earliest)
 	}
@@ -161,7 +161,7 @@ func TestParseEnergieDaten_FormatB_Values(t *testing.T) {
 
 	// From inspection, first data row (01.01.2026 00:00) for AT0020000000000000000000020091266:
 	// wh_total=0.05, wh_community=0 (col 5), wh_self=0 (col 7)
-	target := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	target := time.Date(2026, 1, 1, 0, 0, 0, 0, importLoc) // Wiener Ortszeit wie im Export
 	targetMeter := "AT0020000000000000000000020091266"
 
 	for _, r := range rows {

@@ -566,7 +566,44 @@ export async function updateMailSettings(token: string, eegId: string, signature
   });
 }
 
-// ECType/ShareType gegenüber dem Netzbetreiber (eegs.eda_share_type); "" = automatisch.
+// Authentifizierung des Rechnungs-SMTP: Passwort oder Microsoft-365-OAuth (Client-Credentials).
+// Das Client-Secret wird nie zurückgegeben, nur ob eines gespeichert ist.
+export interface SmtpAuthSettings {
+  auth_mode: "password" | "microsoft_oauth";
+  tenant_id: string;
+  client_id: string;
+  has_client_secret: boolean;
+  client_secret_expires_at: string | null; // YYYY-MM-DD
+  mailbox: string;
+}
+
+export async function getSmtpAuth(token: string, eegId: string): Promise<SmtpAuthSettings> {
+  return apiFetch<SmtpAuthSettings>(`/eegs/${eegId}/smtp-auth`, token);
+}
+
+export async function updateSmtpAuth(
+  token: string,
+  eegId: string,
+  data: {
+    auth_mode: string;
+    tenant_id?: string;
+    client_id?: string;
+    client_secret?: string; // leer = gespeichertes beibehalten
+    client_secret_expires_at?: string; // "" = löschen, weggelassen = unverändert
+  },
+): Promise<{ auth_mode: string }> {
+  return apiFetch<{ auth_mode: string }>(`/eegs/${eegId}/smtp-auth`, token, {
+    method: "PUT",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function testSmtpAuth(token: string, eegId: string): Promise<{ ok: boolean; error?: string }> {
+  return apiFetch<{ ok: boolean; error?: string }>(`/eegs/${eegId}/smtp-auth/test`, token, { method: "POST" });
+}
+
+// ECType/ShareType gegenüber dem Netzbetreiber (eegs.eda_share_type): RC_L lokale EEG,
+// RC_R regionale EEG; "" = noch nicht festgelegt (Alt-EEG, wird als RC_R gemeldet).
 export interface EdaShareTypeSettings {
   share_type: string;
   effective: string;
@@ -581,6 +618,24 @@ export async function updateEdaShareType(token: string, eegId: string, shareType
   return apiFetch<EdaShareTypeSettings>(`/eegs/${eegId}/eda-share-type`, token, {
     method: "PUT",
     body: JSON.stringify({ share_type: shareType }),
+  });
+}
+
+// Übertragungsweg der EDA-Nachrichten je EEG (eegs.eda_transport): MAIL = edanet-Gateway,
+// PONTON = PONTON X/P Messenger.
+export interface EdaTransportSettings {
+  transport: "MAIL" | "PONTON";
+  selectable: string[];
+}
+
+export async function getEdaTransport(token: string, eegId: string): Promise<EdaTransportSettings> {
+  return apiFetch<EdaTransportSettings>(`/eegs/${eegId}/eda-transport`, token);
+}
+
+export async function updateEdaTransport(token: string, eegId: string, transport: string): Promise<EdaTransportSettings> {
+  return apiFetch<EdaTransportSettings>(`/eegs/${eegId}/eda-transport`, token, {
+    method: "PUT",
+    body: JSON.stringify({ transport }),
   });
 }
 

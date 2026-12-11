@@ -144,6 +144,10 @@ func presentEEGs(eegs []domain.EEG) []domain.EEG {
 type eegRequest struct {
 	GemeinschaftID                 string  `json:"gemeinschaft_id"`
 	GemeinschaftTyp                string  `json:"gemeinschaft_typ"`
+	// EdaShareType nur beim Anlegen: RC_L (lokale EEG) oder RC_R (regionale EEG),
+	// für eine EEG Pflicht, für alle anderen Typen leer. Später nur über
+	// PUT /eegs/{eegID}/eda-share-type änderbar; PUT /eegs/{eegID} ignoriert es.
+	EdaShareType                   string  `json:"eda_share_type"`
 	Netzbetreiber                  string  `json:"netzbetreiber"`
 	Name                           string  `json:"name"`
 	DisplayName                    string  `json:"display_name"`
@@ -487,6 +491,18 @@ func (h *EEGHandler) CreateEEG(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "netzbetreiber is required", http.StatusBadRequest)
 		return
 	}
+	typ := req.GemeinschaftTyp
+	if typ == "" {
+		typ = domain.GemeinschaftEEG // repository default
+	}
+	if !domain.ValidInitialShareType(typ, req.EdaShareType) {
+		if domain.NeedsShareTypeChoice(typ) {
+			jsonError(w, `eda_share_type is required for an EEG: "RC_L" (lokale EEG) or "RC_R" (regionale EEG)`, http.StatusBadRequest)
+		} else {
+			jsonError(w, "eda_share_type is only allowed for gemeinschaft_typ EEG", http.StatusBadRequest)
+		}
+		return
+	}
 	if !validInvoicePaymentNoticeMode(req.InvoicePaymentNoticeMode) {
 		jsonError(w, "invalid invoice_payment_notice_mode", http.StatusBadRequest)
 		return
@@ -573,7 +589,7 @@ func (h *EEGHandler) CreateEEG(w http.ResponseWriter, r *http.Request) {
 		}
 		eeg.Gruendungsdatum = &t
 	}
-	if err := h.eegRepo.Create(r.Context(), eeg); err != nil {
+	if err := h.eegRepo.Create(r.Context(), eeg, req.EdaShareType); err != nil {
 		if msg, ok := eegUniqueViolationMessage(err); ok {
 			jsonError(w, msg, http.StatusConflict)
 			return
@@ -1435,7 +1451,7 @@ func (h *EEGHandler) ExportStammdaten(w http.ResponseWriter, r *http.Request) {
 	headers1 := []string{
 		"Mitglieds-Nr", "Name1", "Name2", "E-Mail", "IBAN", "Geschäftsrolle",
 		"Straße", "PLZ", "Ort", "UID-Nr", "Status",
-		"Titel", "Telefon", "Kontoinhaber", "Bankname", "SEPA-Mandat vom",
+		"Titel", "Telefon", "Kontoinhaber", "Bankname", "SEPA-Mandat vom", "Beitrittsdatum",
 	}
 	for i, h := range headers1 {
 		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
@@ -1447,6 +1463,7 @@ func (h *EEGHandler) ExportStammdaten(w http.ResponseWriter, r *http.Request) {
 			m.MitgliedsNr, m.Name1, m.Name2, m.Email, m.IBAN, m.BusinessRole,
 			m.Strasse, m.Plz, m.Ort, m.UidNummer, m.Status,
 			m.Titel, m.Telefon, m.Kontoinhaber, m.Bankname, mandateDateString(m.SepaMandateSignedAt),
+			mandateDateString(m.BeitrittsDatum),
 		}
 		for col, v := range vals {
 			cell, _ := excelize.CoordinatesToCellName(col+1, r)

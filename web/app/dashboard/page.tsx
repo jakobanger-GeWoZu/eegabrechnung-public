@@ -3,6 +3,8 @@ import { redirect } from "next/navigation";
 import { listEEGs, getEEGStats, type EEG, type EEGStats } from "@/lib/api";
 import Link from "next/link";
 import { eegDisplayName } from "@/lib/eeg-display-name";
+import { parseSort, sortHref, sortItems } from "@/lib/sort";
+import { SortLink } from "@/components/sort-header";
 
 function formatDate(dateStr: string | undefined): string {
   if (!dateStr) return "—";
@@ -17,9 +19,15 @@ function formatDate(dateStr: string | undefined): string {
   }
 }
 
-export default async function DashboardPage() {
+interface Props {
+  searchParams: Promise<{ sort?: string; dir?: string }>;
+}
+
+export default async function DashboardPage({ searchParams }: Props) {
   const session = await auth();
   if (!session) redirect("/auth/signin");
+  const sp = await searchParams;
+  const sort = parseSort(sp.sort, sp.dir, ["name"] as const, "name");
 
   let eegs: EEG[] = [];
   let error: string | null = null;
@@ -30,6 +38,8 @@ export default async function DashboardPage() {
     const apiError = err as { message?: string };
     error = apiError.message || "Fehler beim Laden der Energiegemeinschaften.";
   }
+
+  eegs = sortItems(eegs, eegDisplayName, sort.dir);
 
   // Fetch stats for all EEGs in parallel (ignore individual failures)
   const statsResults: (EEGStats | null)[] = await Promise.all(
@@ -94,9 +104,21 @@ export default async function DashboardPage() {
 
       <div className="bg-white rounded-xl border border-slate-200">
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-          <h2 className="font-semibold text-slate-800">
-            Meine Energiegemeinschaften
-          </h2>
+          <div className="flex items-center gap-4">
+            <h2 className="font-semibold text-slate-800">
+              Meine Energiegemeinschaften
+            </h2>
+            {eegs.length > 1 && (
+              <span className="text-xs font-medium text-slate-500">
+                <SortLink
+                  href={sortHref("/dashboard", sp, "name", sort)}
+                  label={sort.dir === "asc" ? "A–Z" : "Z–A"}
+                  active
+                  dir={sort.dir}
+                />
+              </span>
+            )}
+          </div>
           <Link
             href="/eegs/new"
             className="px-4 py-2 text-sm font-medium bg-blue-700 text-white rounded-lg hover:bg-blue-800 transition-colors"

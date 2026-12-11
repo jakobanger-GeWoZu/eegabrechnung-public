@@ -20,6 +20,7 @@ type SMTPConfig struct {
 	From     string // e.g. "noreply@eeg.at"
 	Username string // empty = no auth (Postfix relay)
 	Password string
+	OAuth    *OAuthConfig // non-nil = XOAUTH2 (Microsoft 365) instead of PLAIN; Username is the mailbox
 }
 
 // InvoiceSubject returns the email subject line for an invoice or credit note.
@@ -91,11 +92,12 @@ func applyInvoicePlaceholders(s string, inv *domain.Invoice, eeg *domain.EEG, me
 	if isCredit {
 		docLabel = "Gutschrift"
 	}
-	var name, vorname, nachname, mitgliedsNr string
+	var name, titel, vorname, nachname, mitgliedsNr string
 	if member != nil {
+		titel = strings.TrimSpace(member.Titel)
 		vorname = member.Name1
 		nachname = member.Name2
-		name = strings.TrimSpace(member.Name1 + " " + member.Name2)
+		name = member.FullName()
 		mitgliedsNr = member.MitgliedsNr
 	}
 	rechnungsnummer := ""
@@ -131,6 +133,7 @@ func applyInvoicePlaceholders(s string, inv *domain.Invoice, eeg *domain.EEG, me
 		"{{name}}", name,
 		"{{vorname}}", vorname,
 		"{{nachname}}", nachname,
+		"{{titel}}", titel,
 		"{{mitglieds_nr}}", mitgliedsNr,
 		"{{eeg_name}}", eeg.DisplayNameOrName(),
 		"{{dokumenttyp}}", docLabel,
@@ -226,7 +229,7 @@ func insertNote(body, note string) string {
 }
 
 func buildDefaultPlainBody(inv *domain.Invoice, eeg *domain.EEG, member *domain.Member, periodRange string, isCredit bool, webBaseURL string) string {
-	fullName := strings.TrimSpace(member.Name1 + " " + member.Name2)
+	fullName := member.FullName()
 	docLabel := "Rechnung"
 	if isCredit {
 		docLabel = "Gutschrift"

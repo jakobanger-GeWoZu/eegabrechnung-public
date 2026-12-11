@@ -145,6 +145,7 @@ Eine EEG hat typischerweise dieselben operativen Reibungen:
 - PDF-Rechnungen und Gutschriften; zweites, frei gestaltbares Rechnungsdesign (Akzentfarbe, Schrift, Logo, Spalten, Verbrauchsgrafik, Fußzeile) mit Live-Vorschau
 - anpassbarer E-Mail-Text für den Rechnungsversand
 - automatischer Mailversand mit wiederverwendeter SMTP-Verbindung beim Massenversand
+- SMTP-Anmeldung per Microsoft-365-OAuth (XOAUTH2) mit der eigenen App-Registrierung der Energiegemeinschaft, inklusive Verbindungstest und Einrichtungsanleitung
 - SEPA pain.001 (Überweisung) und pain.008 (Lastschrift)
 - SEPA-Mandat-PDF mit Voranmeldungsfrist (konfigurierbar, Standard 14 Tage)
 - Zahlungsabgleich per CAMT.053-Kontoauszug — markiert passende Rechnungen automatisch als bezahlt
@@ -227,7 +228,11 @@ Das Schema 01.20 der ECMPList verlangt ein zusätzliches Feld `DataType`; dessen
 
 Fachlich wichtig: Die Abmeldung erfolgt ausschließlich über den Zustimmungswiderruf `CM_REV_SP` beziehungsweise den Mitglieder-Austritt, der daraus automatisch Widerrufe für alle aktiven Zählpunkte erzeugt. Eine gespeicherte `ConsentId` (aus der Anmeldebestätigung) ist dafür Voraussetzung.
 
-Hinweis: Eine Ponton-XP-Anbindung ist im Code angelegt, aber derzeit nicht als produktionsreif dokumentiert.
+### PONTON X/P als zusätzlicher Übertragungsweg
+
+Neben E-Mail kann je EEG PONTON X/P (AS4) gewählt werden. Der Messenger läuft samt eigener Datenbank über das Compose-Profil `ponton` und empfängt wahlweise selbst oder über den separaten Listener (Profil `ponton-listener`). Die Einrichtung beschreibt [docs/11-eda.md](docs/11-eda.md).
+
+Stand: Der Nachrichtenaustausch über den Messenger ist im Betrieb erprobt (Dezember 2026): Eine Zählpunktlisten-Anfrage ging über den Messenger an den Netzbetreiber, wurde quittiert, und die Antwort wurde über den Http Adapter vom Worker verarbeitet. Je EEG ist der Übertragungsweg einzeln wählbar, bestehende EEGs bleiben unverändert bei E-Mail. Voraussetzungen sind eine Messenger-Lizenz, Partner und Zertifikate je Marktpartner-ID und die Freischaltung durch die EDA; ein neu angelegter Partner wird von der EDA teils erst nach einiger Zeit akzeptiert, der Messenger wiederholt den Versand bis dahin selbst. Die exakten `X-MessageType`-Werte der EDA-SchemaSets sind weiter nicht geprüft (der Messenger erkennt den Typ am Namespace).
 
 ## Architektur in Kurzform
 
@@ -377,6 +382,8 @@ Bei größeren Updates lohnt sich ein kurzer Blick in die Commit-History (`git l
 | Profil | Zweck |
 |---|---|
 | `eda` | produktiver EDA-Worker |
+| `ponton` | PONTON X/P Messenger mit eigener Datenbank |
+| `ponton-listener` | separater PONTON-Listener (optional, zusätzlich zu `ponton`) |
 | `caddy` | Reverse Proxy mit TLS |
 | `cloudflare` | Cloudflare Tunnel (kein offener Port nötig) |
 | `test` | Integrations-Teststack mit Mailpit und FILE-Worker |
@@ -419,7 +426,6 @@ Erneuerbare-Energie-Gemeinschaft (EEG), gemeinschaftliche Erzeugungsanlage (GEA)
 
 Themen, die als Nächstes spannend sind und bei denen ich mich auch über Beiträge freue:
 
-- Ponton X/P-Anbindung
 - P2P und EVA laut ElWG-Novelle vollständig ausbauen
   - EDA-Prozessdetails (u. a. `ShareType`, Nahebereich), P2P-Abrechnung (Erzeuger als Rechnungssteller, frei vereinbarter Preis) und EVA-Besonderheiten (alle Zählpunkte beim selben Inhaber)
 
@@ -430,7 +436,7 @@ Themen, die als Nächstes spannend sind und bei denen ich mich auch über Beitr�
 - Die BEG-Unterstützung (mehrere Netzbetreiber, zählpunktweises EDA-Routing) ist implementiert, aber noch weniger praxiserprobt als der EEG-/GEA-Betrieb.
 - P2P und EVA sind derzeit nur ein Gerüst: Gemeinschaftstyp, Marktpartner-ID-Präfix und Mehrfach-Netzbetreiber-Verhalten wie bei der BEG. Die Prozessdetails der Novelle und eine eigene P2P-/EVA-Abrechnung sind noch nicht umgesetzt; der `ShareType` wird weiterhin wie bei EEG/GEA gesendet. Mehrere Netzbetreiber sind für P2P/EVA offiziell erst ab ca. April 2027 vorgesehen.
 - EDA per Mail ist der primäre reale Betriebsweg.
-- Ponton ist derzeit kein offiziell produktionsreifer Standardpfad.
+- PONTON X/P ist implementiert, aber noch nicht im Echtbetrieb mit einer aktivierten EDA-Anbindung erprobt; E-Mail bleibt der Standardweg.
 - Wer das Tool öffentlich oder produktiv betreibt, sollte TLS, Backups, Monitoring und Secret-Management sauber selbst aufsetzen.
 
 ## Support

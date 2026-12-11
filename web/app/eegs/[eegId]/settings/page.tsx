@@ -6,7 +6,7 @@ import { getEEG, updateEEG, UpdateEEGRequest } from "@/lib/api";
 import { eegDisplayName } from "@/lib/eeg-display-name";
 import { ValidatedInput } from "@/components/validated-input";
 import { BackupRestoreSection } from "@/components/backup-restore-section";
-import { getMailSettings, updateMailSettings, getEdaShareType, updateEdaShareType } from "@/lib/api";
+import { getMailSettings, updateMailSettings, getEdaShareType, updateEdaShareType, getEdaTransport, updateEdaTransport, getSmtpAuth, updateSmtpAuth, testSmtpAuth } from "@/lib/api";
 import { getNowcastStammdaten, updateNowcastStandort, getNowcastFreigabe } from "@/lib/api";
 import { parseDecimalInput } from "@/lib/decimal-input";
 import { DeleteEEGSection } from "@/components/delete-eeg-section";
@@ -17,12 +17,13 @@ import { getLoadPeakSettings, listPortalExtensions, updateLoadPeakSettings } fro
 import PortalExtensions from "./PortalExtensions";
 import InvoiceDesignPreview from "./InvoiceDesignPreview";
 import InvoiceEmailTextFields from "./InvoiceEmailTextFields";
+import EdaShareTypeField from "./EdaShareTypeField";
 import Link from "next/link";
 import { revalidatePath } from "next/cache";
 
 interface Props {
   params: Promise<{ eegId: string }>;
-  searchParams: Promise<{ success?: string; error?: string; tab?: string }>;
+  searchParams: Promise<{ success?: string; error?: string; tab?: string; smtp_test?: string; smtp_test_error?: string }>;
 }
 
 const TABS = [
@@ -90,7 +91,7 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
   if (!session) redirect("/auth/signin");
 
   const { eegId } = await params;
-  const { tab, success: successParam, error: errorParam } = await searchParams;
+  const { tab, success: successParam, error: errorParam, smtp_test: smtpTest, smtp_test_error: smtpTestError } = await searchParams;
   const activeTab: TabKey = (tab as TabKey) || "allgemein";
 
   let loadPeakPortalEnabled = false;
@@ -124,9 +125,23 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
     default_signature: "Ihr EEG-Team",
   }));
 
+  const smtpAuth = await getSmtpAuth(session.accessToken!, eegId).catch(() => ({
+    auth_mode: "password" as const,
+    tenant_id: "",
+    client_id: "",
+    has_client_secret: false,
+    client_secret_expires_at: null as string | null,
+    mailbox: "",
+  }));
+
   const edaShareType = await getEdaShareType(session.accessToken!, eegId).catch(() => ({
     share_type: "",
     effective: "",
+    selectable: [] as string[],
+  }));
+
+  const edaTransport = await getEdaTransport(session.accessToken!, eegId).catch(() => ({
+    transport: "MAIL" as const,
     selectable: [] as string[],
   }));
 
@@ -146,6 +161,21 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
     } catch {
       portalExtensionsError = true;
     }
+  }
+
+  // Prüft die gespeicherten SMTP-Einstellungen (Token holen + Anmeldung am SMTP-Server, ohne Mail).
+  async function testSmtpLogin() {
+    "use server";
+    const session = await auth();
+    if (!session) redirect("/auth/signin");
+    let result: { ok: boolean; error?: string };
+    try {
+      result = await testSmtpAuth(session.accessToken!, eegId);
+    } catch (err: unknown) {
+      result = { ok: false, error: (err as { message?: string }).message || "Test fehlgeschlagen." };
+    }
+    const base = `/eegs/${eegId}/settings?tab=system`;
+    redirect(result.ok ? `${base}&smtp_test=ok` : `${base}&smtp_test=error&smtp_test_error=${encodeURIComponent(result.error || "unbekannter Fehler")}`);
   }
 
   async function saveSettings(formData: FormData) {
@@ -304,9 +334,25 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
         ((formData.get("load_peak_info_url") as string | null) ?? undefined)?.trim(),
       );
       await updateEEG(session.accessToken!, eegId, data);
+      // Anmeldeverfahren des Rechnungs-SMTP (nur wenn das Formular das Feld enthält, also im System-Tab);
+      // muss nach updateEEG laufen, weil die API Host/Benutzer/Absender prüft.
+      const smtpAuthMode = formData.get("smtp_auth_mode") as string | null;
+      if (smtpAuthMode) {
+        await updateSmtpAuth(session.accessToken!, eegId, {
+          auth_mode: smtpAuthMode,
+          tenant_id: ((formData.get("smtp_oauth_tenant_id") as string) || "").trim(),
+          client_id: ((formData.get("smtp_oauth_client_id") as string) || "").trim(),
+          client_secret: ((formData.get("smtp_oauth_client_secret") as string) || "").trim() || undefined,
+          client_secret_expires_at: (formData.get("smtp_oauth_secret_expires_at") as string) || "",
+        });
+      }
       revalidatePath(`/eegs/${eegId}/settings`);
       revalidatePath(`/eegs/${eegId}`);
       await updateMailSettings(session.accessToken!, eegId, (formData.get("mail_signature") as string) || "");
+      const edaTransportValue = formData.get("eda_transport") as string | null;
+      if (edaTransportValue && edaTransportValue !== edaTransport.transport) {
+        await updateEdaTransport(session.accessToken!, eegId, edaTransportValue);
+      }
       if (edaShareType.selectable.length > 0) {
         await updateEdaShareType(session.accessToken!, eegId, (formData.get("eda_share_type") as string) || "");
       }
@@ -1249,18 +1295,21 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
                   Wird vorab für die gesamte Gemeinschaft festgelegt und in Anmeldung sowie Teilnahmefaktor-Änderungen an den Netzbetreiber übermittelt.
                 </p>
               </div>
-              {edaShareType.selectable.length > 0 && (
+              {edaTransport.selectable.length > 0 && (
                 <div>
-                  <label className={labelClass}>Gemeinschaftsart gegenüber dem Netzbetreiber (ECType)</label>
-                  <select name="eda_share_type" defaultValue={edaShareType.share_type} className={inputClass}>
-                    <option value="">Automatisch ({edaShareType.effective || "RC_R"})</option>
-                    <option value="RC_R">RC_R — regionale Energiegemeinschaft</option>
-                    <option value="RC_L">RC_L — lokale Energiegemeinschaft</option>
+                  <label className={labelClass}>Übertragungsweg der EDA-Nachrichten</label>
+                  <select name="eda_transport" defaultValue={edaTransport.transport} className={inputClass}>
+                    <option value="MAIL">E-Mail (edanet-Gateway, Standard)</option>
+                    <option value="PONTON">PONTON X/P Messenger</option>
                   </select>
                   <p className="text-xs text-slate-400 mt-1">
-                    Wird in der Teilnahmefaktor-Änderung als ECType gesendet. Standard ist RC_R; nur ändern, wenn der Netzbetreiber die Gemeinschaft als lokal führt.
+                    Nur umstellen, wenn der PONTON X/P Messenger eingerichtet ist und die Marktpartner-ID dieser EEG dort als lokaler Partner hinterlegt wurde.
+                    Das Postfach unten wird dann für diese EEG nicht mehr abgefragt, ausgehende Nachrichten gehen über den Messenger.
                   </p>
                 </div>
+              )}
+              {edaShareType.selectable.length > 0 && (
+                <EdaShareTypeField stored={edaShareType.share_type} inputClass={inputClass} labelClass={labelClass} />
               )}
             </div>
           </div>
@@ -1801,9 +1850,19 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
                   <label className={labelClass}>SMTP Host:Port</label>
                   <input type="text" name="smtp_host" defaultValue={(eeg as any).smtp_host || ""} placeholder="smtp.resend.com:587" className={inputClass} />
                 </div>
+                <div>
+                  <label className={labelClass}>Anmeldeverfahren</label>
+                  <select name="smtp_auth_mode" defaultValue={smtpAuth.auth_mode} className={inputClass}>
+                    <option value="password">Benutzername + Passwort / API-Key</option>
+                    <option value="microsoft_oauth">Microsoft 365 (OAuth 2.0)</option>
+                  </select>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Microsoft 365 meldet sich mit einer eigenen App-Registrierung an (siehe unten). Das Passwort wird dann nicht verwendet.
+                  </p>
+                </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className={labelClass}>Benutzername</label>
+                    <label className={labelClass}>Benutzername / Postfach</label>
                     <input type="text" name="smtp_user" defaultValue={(eeg as any).smtp_user || ""} placeholder="resend" className={inputClass} />
                   </div>
                   <div>
@@ -1818,6 +1877,77 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
                     Muss mit der Domain des SMTP-Anbieters verifiziert sein.
                   </p>
                 </div>
+
+                <details open={smtpAuth.auth_mode === "microsoft_oauth"} className="rounded-lg border border-slate-200 p-4">
+                  <summary className="cursor-pointer text-sm font-medium text-slate-800">Microsoft 365 (OAuth 2.0)</summary>
+                  <div className="space-y-4 mt-4">
+                    <p className="text-xs text-slate-500">
+                      Host <code>smtp.office365.com:587</code>; als Benutzername und Absender wird das Postfach eingetragen.
+                      Die App wird im eigenen Microsoft-Mandanten der Energiegemeinschaft angelegt — es ist keine Registrierung bei uns nötig.
+                    </p>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className={labelClass}>Verzeichnis-ID (Mandant)</label>
+                        <input type="text" name="smtp_oauth_tenant_id" defaultValue={smtpAuth.tenant_id} placeholder="00000000-0000-0000-0000-000000000000" className={inputClass} autoComplete="off" />
+                      </div>
+                      <div>
+                        <label className={labelClass}>Anwendungs-ID (Client)</label>
+                        <input type="text" name="smtp_oauth_client_id" defaultValue={smtpAuth.client_id} placeholder="00000000-0000-0000-0000-000000000000" className={inputClass} autoComplete="off" />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className={labelClass}>Client-Secret</label>
+                        <input type="password" name="smtp_oauth_client_secret" placeholder={smtpAuth.has_client_secret ? "••••••••  (gesetzt — leer lassen zum Beibehalten)" : "kein Secret gesetzt"} className={inputClass} autoComplete="new-password" />
+                      </div>
+                      <div>
+                        <label className={labelClass}>Secret läuft ab am</label>
+                        <input type="date" name="smtp_oauth_secret_expires_at" defaultValue={smtpAuth.client_secret_expires_at || ""} className={inputClass} />
+                        {smtpAuth.client_secret_expires_at && smtpAuth.auth_mode === "microsoft_oauth" && (() => {
+                          const days = Math.ceil((new Date(smtpAuth.client_secret_expires_at + "T00:00:00Z").getTime() - Date.now()) / 86400000);
+                          if (days < 0) return <p className="text-xs text-red-700 mt-1">Das Secret ist abgelaufen — der Versand schlägt fehl, bis ein neues eingetragen ist.</p>;
+                          if (days <= 30) return <p className="text-xs text-amber-700 mt-1">Das Secret läuft in {days} Tag(en) ab.</p>;
+                          return null;
+                        })()}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="submit"
+                        formAction={testSmtpLogin}
+                        className="px-4 py-2 border border-slate-300 text-slate-700 text-sm font-medium rounded-lg hover:bg-slate-50 transition-colors"
+                      >
+                        Verbindung testen
+                      </button>
+                      <span className="text-xs text-slate-400">Prüft die zuletzt gespeicherten Einstellungen (zuerst speichern).</span>
+                    </div>
+                    {smtpTest === "ok" && (
+                      <p className="text-sm text-green-700">Anmeldung am SMTP-Server erfolgreich.</p>
+                    )}
+                    {smtpTest === "error" && (
+                      <p className="text-sm text-red-700 break-words">Test fehlgeschlagen: {smtpTestError}</p>
+                    )}
+                    <details className="text-xs text-slate-600">
+                      <summary className="cursor-pointer font-medium text-slate-700">Einrichtung im eigenen Microsoft-Mandanten</summary>
+                      <ol className="list-decimal ml-5 mt-2 space-y-1.5">
+                        <li>Im Entra-Admin-Center unter „App-Registrierungen“ eine neue App anlegen (nur dieses Verzeichnis) und unter „Zertifikate &amp; Geheimnisse“ ein Client-Secret erzeugen. Verzeichnis-ID und Anwendungs-ID stehen auf der Übersichtsseite.</li>
+                        <li>Unter „API-Berechtigungen“ → „APIs, die von meiner Organisation verwendet werden“ → <em>Office 365 Exchange Online</em> → Anwendungsberechtigungen → <code>SMTP.SendAsApp</code> hinzufügen und die Administratorzustimmung erteilen.</li>
+                        <li>In Exchange Online PowerShell den Dienstprinzipal registrieren und dem Postfach Zugriff geben (<code>&lt;Objekt-ID&gt;</code> = Objekt-ID der <em>Unternehmensanwendung</em> unter Entra → Unternehmensanwendungen, nicht der App-Registrierung):
+                          <pre className="mt-1 p-2 bg-slate-50 border border-slate-200 rounded overflow-x-auto">{`Connect-ExchangeOnline
+New-ServicePrincipal -AppId <Anwendungs-ID> -ObjectId <Objekt-ID>
+Add-MailboxPermission -Identity "rechnung@beispiel.at" -User <Objekt-ID> -AccessRights FullAccess
+Set-CASMailbox -Identity "rechnung@beispiel.at" -SmtpClientAuthenticationDisabled $false`}</pre>
+                        </li>
+                        <li>SMTP AUTH im Mandanten zulassen (in neuen Mandanten aus): im Exchange Admin Center unter Einstellungen → E-Mail-Fluss den Haken „SMTP AUTH-Protokoll für Ihre Organisation deaktivieren“ entfernen, oder per PowerShell:
+                          <pre className="mt-1 p-2 bg-slate-50 border border-slate-200 rounded overflow-x-auto">{`Set-TransportConfig -SmtpClientAuthenticationDisabled $false`}</pre>
+                          Zeigt <code>Get-OrganizationConfig | Format-List IsDehydrated</code> den Wert <code>True</code>, zuerst <code>Enable-OrganizationCustomization</code> ausführen, sonst wird die Änderung nicht wirksam.
+                        </li>
+                        <li>Hier Host <code>smtp.office365.com:587</code>, das Postfach als Benutzername und Absender, die IDs und das Secret eintragen, speichern und „Verbindung testen“ drücken. Änderungen in Exchange können einige Minuten, in Einzelfällen länger brauchen.</li>
+                        <li>Typische Meldungen: <code>5.7.139 … disabled for the Tenant</code> = Schritt 4 fehlt; <code>5.7.3 Authentication unsuccessful</code> = Schritte 2 und 3 (Zustimmung, Service Principal, Postfachrecht) fehlen oder sind noch nicht wirksam; <code>AADSTS7000215</code> = Secret falsch oder abgelaufen.</li>
+                      </ol>
+                    </details>
+                  </div>
+                </details>
               </div>
             </div>
           </>

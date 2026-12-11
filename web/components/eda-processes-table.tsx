@@ -6,6 +6,20 @@ import { parseEdaErrorCodes } from "@/lib/eda-error-codes";
 import { EDA_PROCESS_TYPE_LABELS, EDA_PROCESS_STATUS_LABELS, EDA_PROCESS_STATUS_STYLES, edaMessageTypeLabel } from "@/lib/eda-status-labels";
 import { DirectionBadge, MessageStatusBadge, XmlPreviewToggle } from "@/components/eda-badges";
 import { URGENT_DAYS_THRESHOLD, isUrgentProcess } from "@/lib/eda-process-state";
+import { nextSort, sortItems, type SortDir, type SortValue } from "@/lib/sort";
+import { SortButton } from "@/components/sort-header";
+
+type ProcessSortKey = "typ" | "mitglied" | "zaehlpunkt" | "status" | "faktor" | "ab" | "frist" | "gestartet";
+const PROCESS_SORT_VALUE: Record<ProcessSortKey, (p: EDAProcess) => SortValue> = {
+  typ: (p) => EDA_PROCESS_TYPE_LABELS[p.process_type] ?? p.process_type,
+  mitglied: (p) => p.member_name,
+  zaehlpunkt: (p) => p.zaehlpunkt,
+  status: (p) => EDA_PROCESS_STATUS_LABELS[p.status] ?? p.status,
+  faktor: (p) => p.participation_factor,
+  ab: (p) => p.valid_from,
+  frist: (p) => p.deadline_at,
+  gestartet: (p) => p.initiated_at || p.created_at,
+};
 
 interface Props {
   processes: EDAProcess[];
@@ -144,6 +158,16 @@ export function EDAProcessesTable({ processes, eegId }: Props) {
   const [urgentOnly, setUrgentOnly] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [messagesByProcess, setMessagesByProcess] = useState<Record<string, MessagesState>>({});
+  // null = Reihenfolge wie geliefert (neueste zuerst; „nur dringende“ nach Frist)
+  const [sort, setSort] = useState<{ key: ProcessSortKey; dir: SortDir } | null>(null);
+  const header = (key: ProcessSortKey, label: string) => (
+    <SortButton
+      label={label}
+      active={sort?.key === key}
+      dir={sort?.dir ?? "asc"}
+      onClick={() => setSort((s) => nextSort(s ?? { key, dir: "desc" }, key))}
+    />
+  );
 
   const urgentCount = useMemo(() => processes.filter(isUrgent).length, [processes]);
 
@@ -181,11 +205,14 @@ export function EDAProcessesTable({ processes, eegId }: Props) {
       }
       return true;
     });
+    if (sort) {
+      return sortItems(result, PROCESS_SORT_VALUE[sort.key], sort.dir, PROCESS_SORT_VALUE.gestartet);
+    }
     if (urgentOnly) {
       result.sort((a, b) => new Date(a.deadline_at!).getTime() - new Date(b.deadline_at!).getTime());
     }
     return result;
-  }, [processes, statusFilter, typeFilter, search, urgentOnly]);
+  }, [processes, statusFilter, typeFilter, search, urgentOnly, sort]);
 
   if (processes.length === 0) {
     return (
@@ -258,14 +285,14 @@ export function EDAProcessesTable({ processes, eegId }: Props) {
         <table className="w-full text-sm min-w-[800px]">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50">
-              <th className="text-left px-6 py-3 font-medium text-slate-600">Typ</th>
-              <th className="text-left px-6 py-3 font-medium text-slate-600">Mitglied</th>
-              <th className="text-left px-6 py-3 font-medium text-slate-600">Zählpunkt</th>
-              <th className="text-left px-6 py-3 font-medium text-slate-600">Status</th>
-              <th className="text-left px-6 py-3 font-medium text-slate-600">Faktor</th>
-              <th className="text-left px-6 py-3 font-medium text-slate-600">Gültig ab</th>
-              <th className="text-left px-6 py-3 font-medium text-slate-600">Frist</th>
-              <th className="text-left px-6 py-3 font-medium text-slate-600">Gestartet</th>
+              <th className="text-left px-6 py-3 font-medium text-slate-600">{header("typ", "Typ")}</th>
+              <th className="text-left px-6 py-3 font-medium text-slate-600">{header("mitglied", "Mitglied")}</th>
+              <th className="text-left px-6 py-3 font-medium text-slate-600">{header("zaehlpunkt", "Zählpunkt")}</th>
+              <th className="text-left px-6 py-3 font-medium text-slate-600">{header("status", "Status")}</th>
+              <th className="text-left px-6 py-3 font-medium text-slate-600">{header("faktor", "Faktor")}</th>
+              <th className="text-left px-6 py-3 font-medium text-slate-600">{header("ab", "Gültig ab")}</th>
+              <th className="text-left px-6 py-3 font-medium text-slate-600">{header("frist", "Frist")}</th>
+              <th className="text-left px-6 py-3 font-medium text-slate-600">{header("gestartet", "Gestartet")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
