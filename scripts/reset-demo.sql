@@ -78,6 +78,17 @@ BEGIN
     true
   );
 
+  -- Menüführung: alle Schalter unter Einstellungen › Funktionen einschalten, damit die Demo
+  -- jeden Bereich zeigt (eine neue EEG hätte sonst nur Beitritte und Aussendungen an).
+  -- Werbeprämien und Zusatzzähler (eigene Spalten) bleiben wie bisher aus.
+  -- Nur, wenn die Tabelle existiert (Migration 20261211094853).
+  IF to_regclass('eeg_funktionen') IS NOT NULL THEN
+    INSERT INTO eeg_funktionen (eeg_id, funktion, aktiv)
+    SELECT demo_eeg_id, f, true
+    FROM unnest(ARRAY['beitritte', 'mehrfachteilnahme', 'eda', 'buchhaltung', 'aussendungen']) AS f
+    ON CONFLICT (eeg_id, funktion) DO UPDATE SET aktiv = true, geaendert_am = now();
+  END IF;
+
   -- Re-grant demo user access to demo EEG
   INSERT INTO user_eeg_assignments (user_id, eeg_id)
   VALUES ('00000000-0000-0000-0000-000000000099', demo_eeg_id);
