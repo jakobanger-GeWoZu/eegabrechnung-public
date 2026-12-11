@@ -255,13 +255,13 @@ type Paket struct {
 	LeistungZeitraum string   `json:"leistungspreis_zeitraum,omitempty"`
 	ReduktionPct     *float64 `json:"netz_reduktion_pct"`
 	// Abgaben (nil = die Datenquelle nennt für diesen Tag keinen Wert).
-	ElAbgabeCtKwh       *float64 `json:"elektrizitaetsabgabe_ct_kwh"`
+	ElAbgabeCtKwh *float64 `json:"elektrizitaetsabgabe_ct_kwh"`
 	// ElAbgabeNichtHaushaltCtKwh: Satz für Mitglieder, die keine Haushalte sind, wenn er für
 	// diese Tarifart vom Satz oben abweicht (Netzebene 7, nicht leistungsgemessen: oben der
 	// Haushaltssatz nach § 7 Abs. 16 Z 1, hier der Satz nach Z 2). nil = gleicher Satz.
 	ElAbgabeNichtHaushaltCtKwh *float64 `json:"elektrizitaetsabgabe_nicht_haushalt_ct_kwh,omitempty"`
-	FoerderbeitragCtKwh *float64 `json:"foerderbeitrag_ct_kwh"`     // Arbeit + Netzverlust
-	FoerderpauschaleEur *float64 `json:"foerderpauschale_eur_jahr"` // Förderpauschale + Förderbeitrag je Zählpunkt
+	FoerderbeitragCtKwh        *float64 `json:"foerderbeitrag_ct_kwh"`     // Arbeit + Netzverlust
+	FoerderpauschaleEur        *float64 `json:"foerderpauschale_eur_jahr"` // Förderpauschale + Förderbeitrag je Zählpunkt
 	// Förderbeitrag als Leistungspreis (€/kW und Jahr): nur Hinweis, Leistung je Mitglied fehlt.
 	FoerderLeistungEurKw *float64 `json:"foerderbeitrag_leistung_eur_kw_jahr"`
 	Quellen              []Quelle `json:"quellen"`
