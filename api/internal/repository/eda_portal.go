@@ -174,19 +174,25 @@ type EDAPortalAbruf struct {
 	LetzterTag        *string    `json:"letzter_tag,omitempty"`
 	ZaehlpunkteFehlen []string   `json:"zaehlpunkte_fehlen"`
 	Meldung           string     `json:"meldung"`
+	// Abschnitte (Kalendermonate nach Eingang): aktueller Abschnitt, Anzahl, Nachrichten im
+	// aktuellen Abschnitt und letzter vollständig bearbeiteter Tag.
+	Abschnitt            int     `json:"abschnitt"`
+	Abschnitte           int     `json:"abschnitte"`
+	AbschnittNachrichten int     `json:"abschnitt_nachrichten"`
+	FertigBis            *string `json:"fertig_bis,omitempty"`
 }
 
 const edaPortalAbrufCols = `id, eeg_id, status, ausloeser, to_char(von, 'YYYY-MM-DD'), to_char(bis, 'YYYY-MM-DD'),
 	gestartet_am, beendet_am, seiten, nachrichten, bekannt, eingelesen, ohne_zaehlpunkt, uebersprungen,
 	fehlerhaft, werte, werte_l3, werte_behalten, to_char(erster_tag, 'YYYY-MM-DD'), to_char(letzter_tag, 'YYYY-MM-DD'),
-	zaehlpunkte_fehlen, meldung`
+	zaehlpunkte_fehlen, meldung, abschnitt, abschnitte, abschnitt_nachrichten, to_char(fertig_bis, 'YYYY-MM-DD')`
 
 func scanEDAPortalAbruf(row pgx.Row) (*EDAPortalAbruf, error) {
 	var a EDAPortalAbruf
 	err := row.Scan(&a.ID, &a.EegID, &a.Status, &a.Ausloeser, &a.Von, &a.Bis, &a.GestartetAm, &a.BeendetAm,
 		&a.Seiten, &a.Nachrichten, &a.Bekannt, &a.Eingelesen, &a.OhneZaehlpunkt, &a.Uebersprungen,
 		&a.Fehlerhaft, &a.Werte, &a.WerteL3, &a.WerteBehalten, &a.ErsterTag, &a.LetzterTag,
-		&a.ZaehlpunkteFehlen, &a.Meldung)
+		&a.ZaehlpunkteFehlen, &a.Meldung, &a.Abschnitt, &a.Abschnitte, &a.AbschnittNachrichten, &a.FertigBis)
 	if err != nil {
 		return nil, err
 	}
@@ -215,11 +221,12 @@ func (r *EDAPortalRepository) AktualisiereAbruf(ctx context.Context, a *EDAPorta
 		UPDATE eda_portal_abrufe SET status = $2, beendet_am = $3, seiten = $4, nachrichten = $5, bekannt = $6,
 		       eingelesen = $7, ohne_zaehlpunkt = $8, uebersprungen = $9, fehlerhaft = $10, werte = $11,
 		       werte_l3 = $12, werte_behalten = $13, erster_tag = $14::date, letzter_tag = $15::date,
-		       zaehlpunkte_fehlen = $16, meldung = $17
+		       zaehlpunkte_fehlen = $16, meldung = $17, abschnitt = $18, abschnitte = $19,
+		       abschnitt_nachrichten = $20, fertig_bis = $21::date
 		 WHERE id = $1`,
 		a.ID, a.Status, a.BeendetAm, a.Seiten, a.Nachrichten, a.Bekannt, a.Eingelesen, a.OhneZaehlpunkt,
 		a.Uebersprungen, a.Fehlerhaft, a.Werte, a.WerteL3, a.WerteBehalten, a.ErsterTag, a.LetzterTag,
-		a.ZaehlpunkteFehlen, a.Meldung)
+		a.ZaehlpunkteFehlen, a.Meldung, a.Abschnitt, a.Abschnitte, a.AbschnittNachrichten, a.FertigBis)
 	return err
 }
 
@@ -261,6 +268,22 @@ func (r *EDAPortalRepository) Abruf(ctx context.Context, eegID, id uuid.UUID) (*
 func (r *EDAPortalRepository) LetzterErfolg(ctx context.Context, eegID uuid.UUID) (*time.Time, error) {
 	var t *time.Time
 	err := r.db.QueryRow(ctx, `SELECT max(gestartet_am) FROM eda_portal_abrufe WHERE eeg_id = $1 AND status = 'fertig'`, eegID).Scan(&t)
+	return t, err
+}
+
+// Fortsetzung: spätester fertig_bis eines nach `nach` gestarteten Abrufs (nil = alle), der
+// bei oder vor `ab` begann. So setzt ein neuer Abruf nach einem Abbruch beim letzten
+// vollständig bearbeiteten Tag fort.
+func (r *EDAPortalRepository) Fortsetzung(ctx context.Context, eegID uuid.UUID, ab time.Time, nach *time.Time) (*time.Time, error) {
+	var t *time.Time
+	err := r.db.QueryRow(ctx, `
+		SELECT max(fertig_bis)::timestamp FROM eda_portal_abrufe
+		 WHERE eeg_id = $1 AND fertig_bis IS NOT NULL AND von <= $2::date
+		   AND ($3::timestamptz IS NULL OR gestartet_am > $3)`, eegID, ab, nach).Scan(&t)
+	if t != nil {
+		u := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+		t = &u
+	}
 	return t, err
 }
 

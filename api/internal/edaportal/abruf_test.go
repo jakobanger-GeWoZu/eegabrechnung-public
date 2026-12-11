@@ -62,6 +62,8 @@ type scheinPortal struct {
 	payloadAbrufe  map[string]int
 	tokenUngueltig bool // nächster Datenaufruf antwortet 401
 	passwort       string
+	stoerungen     int    // so viele Nachrichten-Abrufe antworten 503
+	kaputtAb       string // ab dieser Nachricht antwortet der Abruf immer 503
 }
 
 func (p *scheinPortal) handler() http.Handler {
@@ -119,11 +121,19 @@ func (p *scheinPortal) handler() http.Handler {
 		}
 		seite := 1
 		fmt.Sscan(r.URL.Query().Get("page"), &seite)
+		// from/to filtern nach dem Eingangstag (wie das Portal).
+		von, bis := r.URL.Query().Get("from"), r.URL.Query().Get("to")
+		var passend []portalNachricht
+		for _, n := range p.nachrichten {
+			if tag := n.erstellt[:10]; (von == "" || tag >= von) && (bis == "" || tag <= bis) {
+				passend = append(passend, n)
+			}
+		}
 		const proSeite = 2
-		letzte := (len(p.nachrichten) + proSeite - 1) / proSeite
+		letzte := (len(passend) + proSeite - 1) / proSeite
 		var data []map[string]any
-		for i := (seite - 1) * proSeite; i < seite*proSeite && i < len(p.nachrichten); i++ {
-			n := p.nachrichten[i]
+		for i := (seite - 1) * proSeite; i < seite*proSeite && i < len(passend); i++ {
+			n := passend[i]
 			data = append(data, map[string]any{"messageId": n.id, "conversationId": "C1", "messageCode": MessageCodeDaten,
 				"meterPoint": n.zp, "createdAt": n.erstellt})
 		}
@@ -131,7 +141,7 @@ func (p *scheinPortal) handler() http.Handler {
 			data = []map[string]any{}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "meta": map[string]any{
-			"current_page": seite, "last_page": letzte, "per_page": proSeite, "total": len(p.nachrichten)}})
+			"current_page": seite, "last_page": letzte, "per_page": proSeite, "total": len(passend)}})
 	})
 	mux.HandleFunc("GET /api/pwa/processMonitor/energycommunities/{id}/messagesIn/payload/{msg}", func(w http.ResponseWriter, r *http.Request) {
 		if !auth(w, r) {
@@ -139,7 +149,15 @@ func (p *scheinPortal) handler() http.Handler {
 		}
 		p.mu.Lock()
 		p.payloadAbrufe[r.PathValue("msg")]++
+		stoerung := p.stoerungen > 0 || (p.kaputtAb != "" && r.PathValue("msg") >= p.kaputtAb)
+		if p.stoerungen > 0 {
+			p.stoerungen--
+		}
 		p.mu.Unlock()
+		if stoerung {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		for _, n := range p.nachrichten {
 			if n.id == r.PathValue("msg") {
 				w.Header().Set("Content-Type", "application/xml")
@@ -202,6 +220,21 @@ func (s *speicherImSpeicher) LetzterErfolg(context.Context, uuid.UUID) (*time.Ti
 		if a.Status == "fertig" && (t == nil || a.GestartetAm.After(*t)) {
 			g := a.GestartetAm
 			t = &g
+		}
+	}
+	return t, nil
+}
+func (s *speicherImSpeicher) Fortsetzung(_ context.Context, _ uuid.UUID, ab time.Time, nach *time.Time) (*time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var t *time.Time
+	for _, a := range s.abrufe {
+		if a.FertigBis == nil || a.Von > ab.Format("2006-01-02") || (nach != nil && !a.GestartetAm.After(*nach)) {
+			continue
+		}
+		f, _ := time.Parse("2006-01-02", *a.FertigBis)
+		if t == nil || f.After(*t) {
+			t = &f
 		}
 	}
 	return t, nil
@@ -271,7 +304,7 @@ func aufbau(t *testing.T) *testAufbau {
 		},
 		NeuerClient: func(email, pw string) *Client {
 			c := NewClient(email, pw)
-			c.LoginBasis, c.APIBasis, c.Pause = srv.URL, srv.URL, 0
+			c.LoginBasis, c.APIBasis, c.Pause, c.Wartezeiten = srv.URL, srv.URL, 0, nil
 			c.HTTP = NeuerHTTPClient()
 			return c
 		},
@@ -294,17 +327,18 @@ func nah(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 func TestAbrufLiestNachrichtenEin(t *testing.T) {
 	ta := aufbau(t)
 	ta.portal.nachrichten = []portalNachricht{
-		{"M3", zpFremd, "2026-11-11T08:00:00.000000Z", crXML("M3", zpFremd, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})},
-		{"M2", zpErzeuger, "2026-11-11T07:00:00.000000Z", crXML("M2", zpErzeuger, "PROD", "L1", map[string][2]float64{
+		{"M3", zpFremd, heute + "T08:00:00.000000Z", crXML("M3", zpFremd, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})},
+		{"M2", zpErzeuger, heute + "T07:00:00.000000Z", crXML("M2", zpErzeuger, "PROD", "L1", map[string][2]float64{
 			"1-1:2.9.0 G.01": {2, 4}, "1-1:2.9.0 G.01T": {1.5, 3}, "1-1:2.9.0 P.01T": {0.5, 1}})},
-		{"M1", zpBezug, "2026-11-11T06:00:00.000000Z", crXML("M1", zpBezug, "PROD", "L1", map[string][2]float64{
+		{"M1", zpBezug, heute + "T06:00:00.000000Z", crXML("M1", zpBezug, "PROD", "L1", map[string][2]float64{
 			"1-1:1.9.0 G.01": {0.4, 0.6}, "1-1:2.9.0 G.02": {0.3, 0.3}, "1-1:2.9.0 G.03": {0.2, 0.25}})},
 	}
 	a := ta.lauf(t, nil)
 	if a.Status != "fertig" {
 		t.Fatalf("Status %q, Meldung %q", a.Status, a.Meldung)
 	}
-	if a.Nachrichten != 3 || a.Eingelesen != 2 || a.OhneZaehlpunkt != 1 || a.Seiten != 2 {
+	if a.Nachrichten != 3 || a.Eingelesen != 2 || a.OhneZaehlpunkt != 1 || a.Abschnitte < 2 || a.Abschnitt != a.Abschnitte ||
+		a.FertigBis == nil || *a.FertigBis != a.Bis {
 		t.Fatalf("Zähler: %+v", a)
 	}
 	if len(a.ZaehlpunkteFehlen) != 1 || a.ZaehlpunkteFehlen[0] != zpFremd {
@@ -370,7 +404,7 @@ func TestAbrufLiestNachrichtenEin(t *testing.T) {
 
 func TestAbrufNeuerAnmeldungBei401(t *testing.T) {
 	ta := aufbau(t)
-	ta.portal.nachrichten = []portalNachricht{{"M1", zpBezug, "2026-11-11T06:00:00Z", crXML("M1", zpBezug, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})}}
+	ta.portal.nachrichten = []portalNachricht{{"M1", zpBezug, heute + "T06:00:00Z", crXML("M1", zpBezug, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})}}
 	ta.portal.tokenUngueltig = true
 	// Erste Anmeldung klappt, der erste Datenaufruf meldet 401 → einmal neu anmelden.
 	a := ta.lauf(t, nil)
@@ -392,8 +426,8 @@ func TestAbrufUeberspringtSIMUUndDTD(t *testing.T) {
 	ta := aufbau(t)
 	boese := `<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]>` + crXML("M2", zpBezug, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})[len(`<?xml version="1.0" encoding="UTF-8"?>`):]
 	ta.portal.nachrichten = []portalNachricht{
-		{"M1", zpBezug, "2026-11-11T06:00:00Z", crXML("M1", zpBezug, "SIMU", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})},
-		{"M2", zpBezug, "2026-11-11T07:00:00Z", boese},
+		{"M1", zpBezug, heute + "T06:00:00Z", crXML("M1", zpBezug, "SIMU", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})},
+		{"M2", zpBezug, heute + "T07:00:00Z", boese},
 	}
 	a := ta.lauf(t, nil)
 	if a.Status != "fertig" || a.Uebersprungen != 1 || a.Fehlerhaft != 1 || len(ta.werte) != 0 {
@@ -411,7 +445,7 @@ func TestAbrufUeberspringtSIMUUndDTD(t *testing.T) {
 func TestAbrufFremdeGemeinschaft(t *testing.T) {
 	ta := aufbau(t)
 	ta.eeg.GemeinschaftID = "AT00200000000RC111111000000000001"
-	ta.portal.nachrichten = []portalNachricht{{"M1", zpBezug, "2026-11-11T06:00:00Z", crXML("M1", zpBezug, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})}}
+	ta.portal.nachrichten = []portalNachricht{{"M1", zpBezug, heute + "T06:00:00Z", crXML("M1", zpBezug, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})}}
 	a := ta.lauf(t, nil)
 	if a.Uebersprungen != 1 || len(ta.werte) != 0 {
 		t.Fatalf("Nachricht einer fremden Gemeinschaft eingelesen: %+v", a)
@@ -461,3 +495,55 @@ func TestClientZaehlpunkteUndFaktor(t *testing.T) {
 		t.Fatal("Pfad mit ../ wurde nicht abgelehnt")
 	}
 }
+
+func TestAbschnitte(t *testing.T) {
+	d := func(s string) time.Time { x, _ := time.Parse("2006-01-02", s); return x }
+	ab := Abschnitte(d("2026-01-15"), d("2026-03-02"))
+	if len(ab) != 3 || ab[0][0] != d("2026-01-15") || ab[0][1] != d("2026-01-31") ||
+		ab[1][0] != d("2026-02-01") || ab[1][1] != d("2026-02-28") || ab[2][0] != d("2026-03-01") || ab[2][1] != d("2026-03-02") {
+		t.Fatalf("%v", ab)
+	}
+	if ab := Abschnitte(d("2026-03-02"), d("2026-03-02")); len(ab) != 1 {
+		t.Fatalf("ein Tag: %v", ab)
+	}
+}
+
+func TestAbrufWiederholtBeiStoerung(t *testing.T) {
+	ta := aufbau(t)
+	alt := ta.dienst.NeuerClient
+	ta.dienst.NeuerClient = func(e, p string) *Client {
+		c := alt(e, p)
+		c.Wartezeiten = []time.Duration{time.Millisecond, time.Millisecond}
+		return c
+	}
+	ta.portal.nachrichten = []portalNachricht{{"M1", zpBezug, heute + "T06:00:00Z", crXML("M1", zpBezug, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})}}
+	ta.portal.stoerungen = 2
+	a := ta.lauf(t, nil)
+	if a.Status != "fertig" || a.Eingelesen != 1 || ta.portal.payloadAbrufe["M1"] != 3 {
+		t.Fatalf("Status %q, eingelesen %d, Abrufe %d", a.Status, a.Eingelesen, ta.portal.payloadAbrufe["M1"])
+	}
+}
+
+func TestAbrufSetztNachAbbruchFort(t *testing.T) {
+	ta := aufbau(t)
+	ta.portal.nachrichten = []portalNachricht{
+		{"M3", zpBezug, "2026-11-11T06:00:00Z", crXML("M3", zpBezug, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})},
+		{"M2", zpBezug, "2026-10-11T06:00:00Z", crXML("M2", zpBezug, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})},
+		{"M1", zpBezug, "2026-09-11T06:00:00Z", crXML("M1", zpBezug, "PROD", "L1", map[string][2]float64{"1-1:1.9.0 G.01": {1, 1}})},
+	}
+	// Das Portal fällt bei der November-Nachricht aus: September und Oktober sind fertig.
+	ta.portal.kaputtAb = "M3"
+	a := ta.lauf(t, nil)
+	if a.Status != "fehler" || a.Eingelesen != 2 || a.FertigBis == nil || *a.FertigBis != "2026-10-31" {
+		t.Fatalf("erster Lauf: Status %q, eingelesen %d, fertig bis %v", a.Status, a.Eingelesen, a.FertigBis)
+	}
+	// Der nächste Abruf beginnt beim letzten fertigen Tag, nicht wieder 2024.
+	ta.portal.kaputtAb = ""
+	b := ta.lauf(t, nil)
+	if b.Status != "fertig" || b.Von != "2026-10-31" || b.Eingelesen != 1 || ta.portal.payloadAbrufe["M1"] != 1 {
+		t.Fatalf("Fortsetzung: Status %q, von %s, eingelesen %d, M1 %d", b.Status, b.Von, b.Eingelesen, ta.portal.payloadAbrufe["M1"])
+	}
+}
+
+// heute: Eingangstag der Testnachrichten (Folgeabrufe fragen nur die letzten Tage ab).
+var heute = time.Now().In(wien).Format("2006-01-02")

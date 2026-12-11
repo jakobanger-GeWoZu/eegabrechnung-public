@@ -50,3 +50,13 @@ test("zaehleAuswahl zählt nur gewählte Mitglieder", async () => {
   assert.deepEqual(zaehleAuswahl(v, { a: { uebernehmen: true }, b: { uebernehmen: false } }), { mitglieder: 1, zaehlpunkte: 2 });
   assert.deepEqual(zaehleAuswahl(v, {}), { mitglieder: 2, zaehlpunkte: 3 });
 });
+
+test("Fortschritt in Abschnitten", () => {
+  const a = {
+    status: "laeuft", seiten: 30, nachrichten: 300, bekannt: 0, eingelesen: 250, ohne_zaehlpunkt: 0, uebersprungen: 0,
+    fehlerhaft: 0, abschnitt: 3, abschnitte: 4, abschnitt_nachrichten: 100,
+  };
+  assert.match(fortschrittText(a), /Abschnitt 3 von 4: 250 von 300/);
+  // 2 Abschnitte fertig, im dritten 50 von 100 → (2 + 0,5) / 4
+  assert.equal(fortschrittAnteil(a), 0.625);
+});

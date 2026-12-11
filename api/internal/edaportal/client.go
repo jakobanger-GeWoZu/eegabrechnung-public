@@ -37,6 +37,9 @@ type Client struct {
 	HTTP       *http.Client
 	// Pause zwischen zwei Aufrufen; 0 nur in Tests.
 	Pause time.Duration
+	// Wartezeiten vor erneuten Versuchen bei einer vorübergehenden Störung (Netz, 429, 5xx);
+	// danach gilt der Aufruf als gescheitert. Leer = kein erneuter Versuch (Tests).
+	Wartezeiten []time.Duration
 
 	email, passwort string
 	token           string
@@ -46,12 +49,13 @@ type Client struct {
 // NewClient legt einen Client für das echte Portal an.
 func NewClient(email, passwort string) *Client {
 	return &Client{
-		LoginBasis: LoginBasis,
-		APIBasis:   APIBasis,
-		HTTP:       NeuerHTTPClient(),
-		Pause:      Pause,
-		email:      strings.ToLower(strings.TrimSpace(email)),
-		passwort:   passwort,
+		LoginBasis:  LoginBasis,
+		APIBasis:    APIBasis,
+		HTTP:        NeuerHTTPClient(),
+		Pause:       Pause,
+		Wartezeiten: Wartezeiten,
+		email:       strings.ToLower(strings.TrimSpace(email)),
+		passwort:    passwort,
 	}
 }
 
@@ -362,8 +366,25 @@ func (c *Client) getJSON(ctx context.Context, adresse string, ziel any) error {
 	return nil
 }
 
-// mitToken ruft mit Token auf; bei 401 einmal neu anmelden und wiederholen.
+// mitToken ruft mit Token auf; bei 401 einmal neu anmelden und wiederholen. Vorübergehende
+// Störungen (Netz, Zeitlimit, 429, 5xx) werden nach den Wartezeiten erneut versucht, damit
+// ein kurzer Aussetzer des Portals keinen langen Abruf beendet.
 func (c *Client) mitToken(ctx context.Context, methode, adresse string) (int, []byte, error) {
+	for versuch := 0; ; versuch++ {
+		status, antwort, err := c.mitTokenEinmal(ctx, methode, adresse)
+		stoerung := errors.Is(err, ErrStoerung) || (err == nil && (status == http.StatusTooManyRequests || status >= 500))
+		if !stoerung || versuch >= len(c.Wartezeiten) {
+			return status, antwort, err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		case <-time.After(c.Wartezeiten[versuch]):
+		}
+	}
+}
+
+func (c *Client) mitTokenEinmal(ctx context.Context, methode, adresse string) (int, []byte, error) {
 	if c.token == "" {
 		if err := c.Anmelden(ctx); err != nil {
 			return 0, nil, err

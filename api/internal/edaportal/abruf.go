@@ -34,6 +34,9 @@ type Speicher interface {
 	StarteAbruf(ctx context.Context, eegID uuid.UUID, ausloeser string, userID *uuid.UUID, von, bis time.Time) (*repository.EDAPortalAbruf, error)
 	AktualisiereAbruf(ctx context.Context, a *repository.EDAPortalAbruf) error
 	LetzterErfolg(ctx context.Context, eegID uuid.UUID) (*time.Time, error)
+	// Fortsetzung: spätester fertig_bis eines nach `nach` gestarteten Abrufs, der bei oder vor
+	// `ab` begann (nil = keiner).
+	Fortsetzung(ctx context.Context, eegID uuid.UUID, ab time.Time, nach *time.Time) (*time.Time, error)
 	BekannteNachrichten(ctx context.Context, eegID uuid.UUID, ids []string) (map[string]repository.EDAPortalNachrichtStand, error)
 	MerkeNachricht(ctx context.Context, eegID, abrufID uuid.UUID, n repository.EDAPortalNachricht) error
 	ZaehlpunktBekannt(ctx context.Context, eegID uuid.UUID, zaehlpunkt string) (bool, error)
@@ -103,13 +106,22 @@ func (d *Dienst) Zeitraum(ctx context.Context, eegID uuid.UUID, von *time.Time) 
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
-	if letzter == nil {
-		return FruehesterTag, bis, nil
+	v := FruehesterTag
+	if letzter != nil {
+		l := letzter.In(wien)
+		v = time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -7)
+		if v.Before(FruehesterTag) {
+			v = FruehesterTag
+		}
 	}
-	l := letzter.In(wien)
-	v := time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -7)
-	if v.Before(FruehesterTag) {
-		v = FruehesterTag
+	// Ist ein späterer Abruf mittendrin abgebrochen, ab seinem letzten fertigen Abschnitt
+	// weitermachen (den Tag selbst noch einmal, bekannte Nachrichten kosten fast nichts).
+	f, err := d.Speicher.Fortsetzung(ctx, eegID, v, letzter)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if f != nil && f.After(v) && !f.After(bis) {
+		v = *f
 	}
 	return v, bis, nil
 }
@@ -316,13 +328,50 @@ func (l *lauf) ausfuehren(z *repository.EDAPortalZugang) error {
 		}
 	}
 
-	// 1. Liste aller Nachrichten im Zeitraum (nur Kopfdaten). Erst danach einlesen, und
-	// zwar in der Reihenfolge des Eingangs: Bei gleicher Qualität gewinnt die neuere
-	// Nachricht, so kommen spätere Korrekturen des Netzbetreibers richtig an.
+	// In Abschnitten zu je einem Kalendermonat (nach Eingang der Nachricht): Liste des
+	// Abschnitts lesen, dann seine Nachrichten in der Reihenfolge des Eingangs einlesen. Bei
+	// gleicher Qualität gewinnt die neuere Nachricht, so kommen spätere Korrekturen des
+	// Netzbetreibers richtig an. Nach jedem fertigen Abschnitt steht der Stand fest
+	// (fertig_bis); bricht ein langer Abruf ab, setzt der nächste dort fort.
 	von, _ := time.Parse("2006-01-02", l.a.Von)
 	bis, _ := time.Parse("2006-01-02", l.a.Bis)
-	var alle []Nachricht
+	abschnitte := Abschnitte(von, bis)
+	l.a.Abschnitte = len(abschnitte)
 	gesehen := map[string]bool{}
+	for i, ab := range abschnitte {
+		if err := l.ctx.Err(); err != nil {
+			return err
+		}
+		l.a.Abschnitt = i + 1
+		l.a.AbschnittNachrichten = 0
+		if err := l.abschnitt(c, portalID, ab[0], ab[1], gesehen); err != nil {
+			return err
+		}
+		ende := ab[1].Format("2006-01-02")
+		l.a.FertigBis = &ende
+		l.zwischenstand()
+	}
+	return nil
+}
+
+// Abschnitte teilt von..bis (je einschließlich) in Kalendermonate.
+func Abschnitte(von, bis time.Time) [][2]time.Time {
+	var out [][2]time.Time
+	for v := von; !v.After(bis); {
+		ende := time.Date(v.Year(), v.Month()+1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
+		if ende.After(bis) {
+			ende = bis
+		}
+		out = append(out, [2]time.Time{v, ende})
+		v = ende.AddDate(0, 0, 1)
+	}
+	return out
+}
+
+// abschnitt liest die Nachrichtenliste eines Abschnitts und dann die Nachrichten selbst.
+func (l *lauf) abschnitt(c *Client, portalID string, von, bis time.Time, gesehen map[string]bool) error {
+	d := l.d
+	var alle []Nachricht
 	for seite := 1; seite <= MaxSeiten; seite++ {
 		s, err := c.Nachrichten(l.ctx, portalID, seite, von, bis)
 		if err != nil {
@@ -334,8 +383,9 @@ func (l *lauf) ausfuehren(z *repository.EDAPortalZugang) error {
 				alle = append(alle, n)
 			}
 		}
-		l.a.Seiten = seite
-		l.a.Nachrichten = len(alle)
+		l.a.Seiten++
+		l.a.Nachrichten += len(s.Nachrichten)
+		l.a.AbschnittNachrichten = len(alle)
 		if seite%5 == 0 {
 			l.zwischenstand()
 		}
@@ -343,6 +393,8 @@ func (l *lauf) ausfuehren(z *repository.EDAPortalZugang) error {
 			break
 		}
 	}
+	// Zähler aus Listenseiten können Doppelte enthalten: auf die echte Zahl setzen.
+	l.a.Nachrichten = len(gesehen)
 	sort.SliceStable(alle, func(i, j int) bool {
 		a, b := alle[i].Erstellt, alle[j].Erstellt
 		if a == nil || b == nil {
@@ -352,7 +404,6 @@ func (l *lauf) ausfuehren(z *repository.EDAPortalZugang) error {
 	})
 	l.zwischenstand()
 
-	// 2. Neue Nachrichten einzeln holen und einlesen.
 	const block = 200
 	for start := 0; start < len(alle); start += block {
 		ende := min(start+block, len(alle))
@@ -360,7 +411,7 @@ func (l *lauf) ausfuehren(z *repository.EDAPortalZugang) error {
 		for _, n := range alle[start:ende] {
 			ids = append(ids, n.MessageID)
 		}
-		bekannt, err := d.Speicher.BekannteNachrichten(l.ctx, eeg.ID, ids)
+		bekannt, err := d.Speicher.BekannteNachrichten(l.ctx, l.eeg.ID, ids)
 		if err != nil {
 			return err
 		}
