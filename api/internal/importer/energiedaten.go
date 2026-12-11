@@ -2,6 +2,7 @@ package importer
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +28,13 @@ const (
 	// Eigendeckung. Newer exports have BOTH columns, and there this one is empty — so it is
 	// used only for meters that have no "Restüberschuss" column at all.
 	colTypeSurplusFallback
+	// colTypeScaledTotal: "Erzeugung lt. Messung entsprechend dem Teilnahmefaktor und EC-ID"
+	// (OBIS 2.9.0 G.01T) = generation × Teilnahmefaktor. "Restüberschuss bei EG und je ZP"
+	// (2.9.0 P.01T) refers to the same community share, so this column is the basis for
+	// wh_community when a Restüberschuss column exists — same as the EDA path
+	// (buildReadingsFromCRMsg: wh_community = G.01T − P.01T). wh_total stays the full
+	// generation (G.01) in both.
+	colTypeScaledTotal
 )
 
 func classifyColumn(header string) colType {
@@ -48,10 +56,11 @@ func classifyColumn(header string) colType {
 		return colTypeResidual
 	case strings.Contains(h, "gemeinschaftsüberschuss"):
 		return colTypeSurplusFallback
-	// "Erzeugung lt. Messung entsprechend dem Teilnahmefaktor" = total × factor, NOT community share
-	// → ignored: community is derived from total - residual instead
+	// "Erzeugung lt. Messung entsprechend dem Teilnahmefaktor" = total × factor (G.01T).
+	// Not the community share itself — basis for community = scaled total − Restüberschuss.
+	// The consumption counterpart ("Verbrauch lt. Messung …") stays ignored, as in the EDA path.
 	case strings.Contains(h, "erzeugung lt. messung"):
-		return colTypeUnknown
+		return colTypeScaledTotal
 	default:
 		return colTypeUnknown
 	}
@@ -246,6 +255,11 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 		// "Gemeinschaftsüberschuss" column, used as residual only when residual is absent.
 		surplusFallback     int
 		surplusFallbackQual int
+		// "Erzeugung lt. Messung entsprechend dem Teilnahmefaktor" (G.01T); -1 if absent.
+		scaledTotal int
+		// true when residual is the real "Restüberschuss" column (P.01T, same basis as
+		// G.01T) and not the "Gemeinschaftsüberschuss" fallback.
+		residualIsScaled bool
 	}
 	isQualityCol := func(col int) bool {
 		if col < 0 || col >= len(meterRow) {
@@ -262,7 +276,7 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 		mc := meterColMap[meter]
 		if mc == nil {
 			mc = &meterCols{total: -1, community: -1, self: -1, residual: -1, totalQual: -1, communityQual: -1, selfQual: -1, residualQual: -1,
-				surplusFallback: -1, surplusFallbackQual: -1}
+				surplusFallback: -1, surplusFallbackQual: -1, scaledTotal: -1}
 			meterColMap[meter] = mc
 		}
 		qualCol := -1
@@ -289,6 +303,11 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 			if mc.residual < 0 {
 				mc.residual = col
 				mc.residualQual = qualCol
+				mc.residualIsScaled = true
+			}
+		case colTypeScaledTotal:
+			if mc.scaledTotal < 0 {
+				mc.scaledTotal = col
 			}
 		case colTypeSurplusFallback:
 			if mc.surplusFallback < 0 {
@@ -330,9 +349,20 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 
 			// For generation meters: derive community as total − residual (grid export).
 			// This gives the actual EEG community share per 15-min interval.
+			// With a Teilnahmefaktor below 100 % (Mehrfachteilnahme) the Restüberschuss
+			// refers to the community's share only, so the basis is the factor-scaled
+			// generation (G.01T) when the file has that column and the cell holds a number —
+			// same as the EDA path. An empty or unreadable cell (e.g. "-") falls back to
+			// G.01 as if the column were missing. At 100 % both columns are equal (no change).
 			if mc.residual >= 0 {
 				residual := getFloat(paddedRow, mc.residual)
-				community = total - residual
+				basis := total
+				if mc.residualIsScaled {
+					if scaled, ok := parseFloatCell(paddedRow, mc.scaledTotal); ok {
+						basis = scaled
+					}
+				}
+				community = basis - residual
 				if community < 0 {
 					community = 0
 				}
@@ -438,9 +468,18 @@ func padRow(row []string) []string {
 	return row // excelize already returns nil for missing cells, but we return as-is
 }
 
+// getFloat returns the numeric value of a cell, or 0 if the column is absent, the cell is
+// empty or it cannot be read as a number.
 func getFloat(row []string, col int) float64 {
+	f, _ := parseFloatCell(row, col)
+	return f
+}
+
+// parseFloatCell reads a cell as a number. ok is false if the column is absent (-1) or out
+// of range, the cell is empty or its content is not a finite number (e.g. "-", "NaN").
+func parseFloatCell(row []string, col int) (float64, bool) {
 	if col < 0 || col >= len(row) {
-		return 0
+		return 0, false
 	}
 	v := strings.TrimSpace(row[col])
 	// Format B has "L1" quality suffix — ignore it (the paired "MM" column carries the
@@ -450,8 +489,11 @@ func getFloat(row []string, col int) float64 {
 	}
 	// Remove thousands separator commas (Format A: "1,234.567")
 	v = strings.ReplaceAll(v, ",", "")
-	f, _ := strconv.ParseFloat(v, 64)
-	return f
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	return f, true
 }
 
 // getString returns the trimmed string value of a quality ("MM") column, or "" if col is
