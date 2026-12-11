@@ -10,6 +10,14 @@ export interface UebernahmeZaehlpunkt {
   registriert_seit?: string;
   abgemeldet_am?: string;
   status_portal?: string;
+  /** Standort des Zählpunkts laut Portal. */
+  strasse?: string;
+  plz?: string;
+  ort?: string;
+  /** Anlagenart laut Netzbetreiber (PV, Windkraft, Wasserkraft). */
+  anlage?: string;
+  /** Zustimmungs-ID (ConsentId) des Netzbetreibers gefunden. */
+  zustimmung_da: boolean;
   hinweise: string[];
 }
 

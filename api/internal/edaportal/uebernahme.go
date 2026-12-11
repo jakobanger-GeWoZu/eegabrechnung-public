@@ -26,6 +26,12 @@ type UebernahmeZaehlpunkt struct {
 	RegistriertSeit string          `json:"registriert_seit,omitempty"` // YYYY-MM-DD
 	AbgemeldetAm    string          `json:"abgemeldet_am,omitempty"`    // YYYY-MM-DD, letzter Tag
 	StatusPortal    string          `json:"status_portal,omitempty"`
+	Strasse         string          `json:"strasse,omitempty"`
+	Plz             string          `json:"plz,omitempty"`
+	Ort             string          `json:"ort,omitempty"`
+	Anlage          string          `json:"anlage,omitempty"` // PV, Windkraft, Wasserkraft
+	ZustimmungDa    bool            `json:"zustimmung_da"`    // ConsentId vom Netzbetreiber vorhanden
+	ConsentID       string          `json:"-"`
 	Hinweise        []string        `json:"hinweise"`
 }
 
@@ -187,6 +193,20 @@ func BaueVorschau(g Gemeinschaft, st *GemeinschaftStamm, heute time.Time) Vorsch
 		}
 		v.Hinweise = append(v.Hinweise, text)
 	}
+	ohneZustimmung, aktiv := 0, 0
+	for _, m := range v.Mitglieder {
+		for _, z := range m.Zaehlpunkte {
+			if z.RegistriertSeit != "" && z.AbgemeldetAm == "" {
+				aktiv++
+				if z.ConsentID == "" {
+					ohneZustimmung++
+				}
+			}
+		}
+	}
+	if ohneZustimmung > 0 {
+		v.Hinweise = append(v.Hinweise, fmt.Sprintf("Für %d von %d angemeldeten Zählpunkten fand sich im Prozessmonitor keine Zustimmungs-ID (ConsentId) des Netzbetreibers. Ohne sie geht ein Austritt nicht über EDA. Abhilfe: nach dem Einrichten der EDA-Anbindung die Zählpunktliste anfordern, dann werden sie nachgetragen.", ohneZustimmung, aktiv))
+	}
 	for _, m := range v.Mitglieder {
 		if m.Firma {
 			v.Hinweise = append(v.Hinweise, "Alle Mitglieder werden steuerlich als „Privat“ angelegt, weil das Portal dazu nichts liefert. Bei Firmen bitte die Rolle (z. B. Kleinunternehmer, regelbesteuert) danach je Mitglied einstellen.")
@@ -206,9 +226,15 @@ func bauZaehlpunkt(p PortalZaehlpunkt, tag string) UebernahmeZaehlpunkt {
 		Faktor:       100,
 		StatusPortal: p.ECState,
 		Hinweise:     []string{},
+		Strasse:      kurzText(p.Strasse, 200),
+		Plz:          kurzText(p.Plz, 20),
+		Ort:          kurzText(p.Ort, 100),
+		ConsentID:    p.ConsentID,
+		ZustimmungDa: p.ConsentID != "",
 	}
 	if p.Erzeuger != nil && *p.Erzeuger {
 		z.Richtung = "GENERATION"
+		z.Anlage = p.Anlage
 	} else if p.Erzeuger == nil {
 		z.Hinweise = append(z.Hinweise, "Richtung im Portal nicht angegeben, als Bezug übernommen.")
 	}
@@ -340,4 +366,12 @@ func schliesseMitgliedAb(m *UebernahmeMitglied, tag string) {
 		}
 		return m.Zaehlpunkte[a].Zaehlpunkt < m.Zaehlpunkte[b].Zaehlpunkt
 	})
+}
+
+func kurzText(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
 }
