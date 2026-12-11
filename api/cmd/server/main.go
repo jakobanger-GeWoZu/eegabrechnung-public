@@ -37,6 +37,7 @@ import (
 	"github.com/lutzerb/eegabrechnung/internal/auth"
 	"github.com/lutzerb/eegabrechnung/internal/billing"
 	"github.com/lutzerb/eegabrechnung/internal/db"
+	"github.com/lutzerb/eegabrechnung/internal/echtzeit"
 	"github.com/lutzerb/eegabrechnung/internal/handler"
 	"github.com/lutzerb/eegabrechnung/internal/mailqueue"
 	apimiddleware "github.com/lutzerb/eegabrechnung/internal/middleware"
@@ -232,7 +233,7 @@ func main() {
 	loginLimiter := apimiddleware.NewIPRateLimiter(10, time.Minute)     // 10 login attempts/min/IP
 	onboardingLimiter := apimiddleware.NewIPRateLimiter(5, time.Minute) // 5 submissions/min/IP
 	referralCheckLimiter := apimiddleware.NewIPRateLimiter(20, time.Minute)
-	portalLimiter := apimiddleware.NewIPRateLimiter(10, time.Minute)    // 10 portal requests/min/IP
+	portalLimiter := apimiddleware.NewIPRateLimiter(10, time.Minute) // 10 portal requests/min/IP
 
 	// Public auth endpoint
 	authHandler.SetFailureLimit(apimiddleware.NewIPRateLimiter(10, 15*time.Minute)) // 10 Fehlversuche/15 min je E-Mail
@@ -289,6 +290,21 @@ func main() {
 	// Grenze je Mitglied statt je IP: über den Next-Proxy hätten alle Aufrufe dieselbe IP.
 	portalHandler.SetAppConnectLimit(apimiddleware.NewIPRateLimiter(20, time.Minute)) // 20 neue QR-Codes/min je Mitglied
 	r.Post("/api/v1/public/portal/app/connect", portalHandler.GetAppConnect)
+	// Echtzeit, Prognose und Steuersignal: standardmäßig aus. Ohne ECHTZEIT_ENABLED=true
+	// gibt es diese Routen nicht (404), und die Web-Oberfläche blendet alles aus.
+	var echtzeitHandler *handler.EchtzeitHandler
+	var echtzeitDienst *echtzeit.Dienst
+	if os.Getenv("ECHTZEIT_ENABLED") == "true" {
+		echtzeitDienst = echtzeit.NeuerDienst(pool, echtzeit.NeuesOpenMeteo(os.Getenv("ECHTZEIT_WETTER_URL"), os.Getenv("ECHTZEIT_WETTER_ARCHIV_URL"), os.Getenv("ECHTZEIT_WETTER_ORT_URL")), log)
+		echtzeitHandler = handler.NewEchtzeitHandler(echtzeitDienst, eegRepo, memberRepo, portalHandler, apimiddleware.NewIPRateLimiter(10, time.Minute)) // 10 neue Geräte/min je Mitglied
+		echtzeitHandler.GeraeteLimit = apimiddleware.NewIPRateLimiter(240, time.Minute)                                                                   // je Geräte-Token
+		echtzeitHandler.MQTTHinweis = os.Getenv("ECHTZEIT_MQTT_PUBLIC")
+		r.Get("/api/v1/public/portal/echtzeit", echtzeitHandler.GetPortal)
+		r.Post("/api/v1/public/portal/echtzeit/geraete", echtzeitHandler.PostPortalGeraet)
+		r.Delete("/api/v1/public/portal/echtzeit/geraete/{geraetID}", echtzeitHandler.DeletePortalGeraet)
+		r.Get("/api/v1/public/echtzeit/signal", echtzeitHandler.GetSignal)
+		r.Post("/api/v1/public/echtzeit/live", echtzeitHandler.PostLive)
+	}
 	// App-Schnittstelle Stufe 1: Zugang für App-Backends (API-Schlüssel je Organisation).
 	if appConnectCfg.Enabled {
 		r.With(portalHandler.AppBackendAuth).Post("/api/v1/app-backend/login-tokens/resolve", portalHandler.ResolveAppLoginToken)
@@ -613,12 +629,33 @@ func main() {
 		r.Post("/oemag/refresh", oemagHandler.RefreshMarktpreis)
 		r.Post("/eegs/{eegID}/oemag/sync", oemagHandler.SyncEEGPrice)
 
+		// Echtzeit, Prognose und Steuersignal (nur mit ECHTZEIT_ENABLED=true).
+		if echtzeitHandler != nil {
+			r.Get("/eegs/{eegID}/echtzeit", echtzeitHandler.GetAdmin)
+			r.Put("/eegs/{eegID}/echtzeit", echtzeitHandler.PutAdmin)
+			r.Post("/eegs/{eegID}/echtzeit/berechnen", echtzeitHandler.PostBerechnen)
+			r.Delete("/eegs/{eegID}/echtzeit/geraete/{geraetID}", echtzeitHandler.DeleteAdminGeraet)
+		}
+
 		// Email log
 		emailLogHandler := handler.NewEmailLogHandler(emailLogRepo, eegRepo)
 		emailLogHandler.SetOutbox(emailOutboxRepo)
 		r.Get("/eegs/{eegID}/email-log", emailLogHandler.List)
 		r.Get("/eegs/{eegID}/email-outbox", emailLogHandler.OutboxStatus)
 	})
+
+	if echtzeitDienst != nil {
+		// Eingebauter MQTT-Broker für Signal und Live-Meldungen; leer = ohne MQTT.
+		if tcp, ws := os.Getenv("ECHTZEIT_MQTT_ADDR"), os.Getenv("ECHTZEIT_MQTT_WS_ADDR"); tcp != "" || ws != "" {
+			if broker, err := echtzeit.StarteBroker(echtzeitDienst, tcp, ws, log); err != nil {
+				log.Error("echtzeit: MQTT-Broker startet nicht", "error", err)
+			} else {
+				echtzeitDienst.SetzeVeroeffentlicher(broker)
+				log.Info("echtzeit: MQTT-Broker läuft", "tcp", tcp, "ws", ws)
+			}
+		}
+		echtzeitDienst.Starte(ctx)
+	}
 
 	// Start auto-billing scheduler in background
 	billingScheduler := billing.NewScheduler(eegRepo, readingRepo, billingSvc, emailLogRepo)

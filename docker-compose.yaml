@@ -39,6 +39,10 @@ services:
       # Nur lokal erreichbar (SSH-Tunnel): Browser sprechen nie direkt mit der API, und ein
       # öffentlich erreichbarer Port würde die Rate-Limits (Header-basierte Client-IP) aushebeln.
       - "127.0.0.1:8101:8080"
+      # MQTT-Broker der Echtzeit-Funktion (nur mit ECHTZEIT_ENABLED=true belegt). Standard: nur
+      # von diesem Rechner erreichbar. Für Geräte im Netz ECHTZEIT_MQTT_BIND=0.0.0.0 setzen;
+      # ins Internet nur verschlüsselt hinter einem Proxy (siehe docs/echtzeit.md).
+      - "${ECHTZEIT_MQTT_BIND:-127.0.0.1}:${ECHTZEIT_MQTT_PORT:-1883}:1883"
     environment:
       DATABASE_URL: "postgres://${POSTGRES_USER:-eegabrechnung}:${POSTGRES_PASSWORD:-eegabrechnung}@eegabrechnung-postgres:5432/${POSTGRES_DB:-eegabrechnung}?sslmode=disable"
       # SECURITY: JWT_SECRET must be a strong random value in production.
@@ -55,6 +59,13 @@ services:
       TRUST_PROXY_IP_HEADERS: "${TRUST_PROXY_IP_HEADERS:-false}"
       # "true" = Now-Cast-Stammdaten und -Freigabe (Einstellungen › Now-Cast) einschalten; standardmäßig aus.
       NOWCAST_ENABLED: "${NOWCAST_ENABLED:-false}"
+      # "true" = Echtzeit, Prognose und Steuersignal für Mitglieder (Portal-Reiter „Jetzt“,
+      # Einstellungen › Mitgliederportal); standardmäßig aus. ECHTZEIT_MQTT_ADDR leer = ohne MQTT-Broker.
+      ECHTZEIT_ENABLED: "${ECHTZEIT_ENABLED:-false}"
+      ECHTZEIT_MQTT_ADDR: "${ECHTZEIT_MQTT_ADDR:-:1883}"
+      ECHTZEIT_MQTT_WS_ADDR: "${ECHTZEIT_MQTT_WS_ADDR:-}"
+      # Adresse des Brokers, wie sie Mitglieder in ihre Geräte eintragen (nur Anzeige im Portal).
+      ECHTZEIT_MQTT_PUBLIC: "${ECHTZEIT_MQTT_PUBLIC:-}"
       # App-Schnittstelle Stufe 1 (Tab „App verbinden“ im Portal); standardmäßig aus.
       # APP_QR_PRIVKEY: ES256-Schlüssel (P-256) als PEM oder multibase, APP_QR_KID: kid im JWT-Header.
       APP_INTERFACE_ENABLED: "${APP_INTERFACE_ENABLED:-false}"
