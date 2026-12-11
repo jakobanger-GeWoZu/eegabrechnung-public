@@ -295,7 +295,7 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
       invoice_chart_label_resteinspeisung: (formData.get("invoice_chart_label_resteinspeisung") as string) || "",
       invoice_chart_label_bezug: (formData.get("invoice_chart_label_bezug") as string) || "",
       invoice_chart_label_einspeisung: (formData.get("invoice_chart_label_einspeisung") as string) || "",
-      extra_meters_enabled: formData.get("extra_meters_enabled") === "on",
+      // extra_meters_enabled fehlt bewusst: Schalter unter Einstellungen › Funktionen, die API lässt ihn dann unverändert.
       // Web reports page chart colors
       report_chart_color_ausgetauscht: (formData.get("report_chart_color_ausgetauscht") as string) || "#10b981",
       report_chart_color_restbedarf: (formData.get("report_chart_color_restbedarf") as string) || "#fbbf24",
@@ -478,8 +478,6 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
             <input type="hidden" name="invoice_show_zero_fee_servicegebuehr_einspeisung" value={(eeg as any).invoice_show_zero_fee_servicegebuehr_einspeisung ? "on" : ""} />
           </>
         )}
-        {/* Zusatzzähler: Schalter unter Einstellungen › Funktionen (eigener Endpunkt), hier nur mitgeschickt. */}
-        <input type="hidden" name="extra_meters_enabled" value={(eeg as any).extra_meters_enabled ? "on" : ""} />
         {activeTab !== "email" && (
           <>
             <input type="hidden" name="invoice_email_subject" value={(eeg as any).invoice_email_subject || ""} />

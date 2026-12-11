@@ -115,4 +115,24 @@ func TestPutFunktionRechteUndSperren(t *testing.T) {
 	if rec, _ := call("PUT", "admin", `{"key":"eda","aktiv":false}`); rec.Code != 200 {
 		t.Errorf("eda ohne offenen Prozess: got %d, want 200", rec.Code)
 	}
+
+	// Das große Einstellungsformular schickt extra_meters_enabled nicht mehr mit; fehlt das
+	// Feld, bleibt der Schalter unverändert.
+	if _, err := pool.Exec(ctx, `UPDATE eegs SET extra_meters_enabled = true WHERE id=$1`, eeg); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("PUT", "/api/v1/eegs/"+eeg.String(), bytes.NewBufferString(`{"name":"x","netzbetreiber":"NB"}`))
+	rc := chi.NewRouteContext()
+	rc.URLParams.Add("eegID", eeg.String())
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rc))
+	req = req.WithContext(auth.ContextWithClaims(req.Context(), &auth.Claims{OrganizationID: org, Role: "admin"}))
+	rec = httptest.NewRecorder()
+	h.UpdateEEG(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("UpdateEEG: %d %s", rec.Code, rec.Body.String())
+	}
+	var zusatz bool
+	if err := pool.QueryRow(ctx, `SELECT extra_meters_enabled FROM eegs WHERE id=$1`, eeg).Scan(&zusatz); err != nil || !zusatz {
+		t.Errorf("extra_meters_enabled nach Speichern ohne Feld: %v (err=%v), want true", zusatz, err)
+	}
 }
