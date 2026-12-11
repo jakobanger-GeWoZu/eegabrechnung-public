@@ -86,10 +86,19 @@ Klicken Sie auf eine EEG-Karte, um in das Dashboard dieser EEG zu wechseln.
 
 | Feld | Beschreibung |
 |------|-------------|
-| **Name** | Bezeichnung der Energiegemeinschaft (z. B. "Sonnenstrom Mustertal") |
-| **Netzbetreiber** | EDA-ID des zuständigen Netzbetreibers (wird für MaKo-Kommunikation benötigt) |
-| **Abrechnungsperiode** | `monthly` (monatlich), `quarterly` (quartalsweise) oder `yearly` (jährlich) |
-| **Gründungsdatum** | Offizielles Gründungsdatum der EEG gemäß EAG-Registrierung |
+| **Name der Gemeinschaft** | Bezeichnung der Energiegemeinschaft (z. B. "Sonnenstrom Mustertal") |
+| **Art der Gemeinschaft** | **Lokale EEG** oder **Regionale EEG** (vorausgewählt), außerdem GEA, BEG, P2P oder EVA. Bei einer EEG legt die Wahl fest, wie die Gemeinschaft beim Netzbetreiber geführt wird (lokal oder regional, technisch `RC_L` bzw. `RC_R`). Bei den anderen Arten ergibt sich das aus der Art selbst. |
+| **Gemeinschafts-ID** | Die 33-stellige ID der Gemeinschaft (beginnt mit `AT`) |
+| **Marktpartner-ID (EC-Nummer)** | Die Marktpartner-ID der Gemeinschaft; der Anfang hängt von der Art ab (`RC` bei EEG, `GC` bei GEA, `CC` bei BEG, `PP` bei P2P, `SC` bei EVA) |
+| **Netzbetreiber** | Der zuständige Netzbetreiber (wird für die Kommunikation über EDA benötigt). Bei BEG, P2P und EVA entfällt das Feld, weil diese Gemeinschaften mehrere Netzbetreiber umfassen können. |
+
+<div class="warning">
+
+Prüfen Sie bei einer EEG genau, ob sie **lokal** oder **regional** ist. Der Wert wird bei Änderungen des Teilnahmefaktors an den Netzbetreiber gemeldet. Später lässt er sich nur in den Einstellungen (Tab **EDA**) ändern, und auch dort nur mit ausdrücklicher Bestätigung.
+
+</div>
+
+Abrechnungsperiode, Gründungsdatum und alle weiteren Angaben stellen Sie nach dem Anlegen in den Einstellungen der EEG ein.
 
 <div class="tip">
 
