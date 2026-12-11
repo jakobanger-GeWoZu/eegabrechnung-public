@@ -392,6 +392,9 @@ func (l *lauf) abschnitt(c *Client, portalID string, von, bis time.Time, gesehen
 		if len(s.Nachrichten) == 0 || s.LetzteSeite <= seite {
 			break
 		}
+		if seite == MaxSeiten {
+			return &hinweisFehler{fmt.Sprintf("Das EDA-Portal meldet für %s mehr als %d Seiten Nachrichten; so viele liest der Abruf nicht. Bitte die Energiedaten dieses Monats als Excel-Datei importieren.", von.Format("01/2006"), MaxSeiten)}
+		}
 	}
 	// Zähler aus Listenseiten können Doppelte enthalten: auf die echte Zahl setzen.
 	l.a.Nachrichten = len(gesehen)
