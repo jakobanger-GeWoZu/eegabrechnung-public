@@ -41,7 +41,7 @@ var funktionenDefs = []funktionDef{
 }
 
 const edaGesperrtGrund = "Die E-Mail-Anbindung lässt sich nur ausschalten, solange keine EDA-Zugangsdaten gespeichert sind (Einstellungen › EDA über E-Mail)."
-const edaPortalGesperrtGrund = "Das EDA-Portal lässt sich nur ausschalten, solange der Portal-Zugang aktiv ist (Einstellungen › EDA-Portal)."
+const edaPortalGesperrtGrund = "Das EDA-Portal lässt sich erst ausschalten, wenn der Abruf unter Einstellungen › EDA-Portal ausgeschaltet ist."
 
 func edaPortalVerfuegbar() bool { return os.Getenv("EDA_PORTAL_ENABLED") == "true" }
 
