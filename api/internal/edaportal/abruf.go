@@ -67,6 +67,7 @@ var (
 	ErrNichtEingerichtet = errors.New("Der Zugang zum EDA-Portal ist für diese Gemeinschaft nicht eingerichtet oder ausgeschaltet.")
 	ErrLaeuftSchon       = errors.New("Für diese Gemeinschaft läuft bereits ein Abruf.")
 	ErrZeitraum          = errors.New("Ungültiger Zeitraum.")
+	ErrPasswortUnlesbar  = errors.New("Das gespeicherte Passwort des EDA-Portals lässt sich nicht mehr lesen. Bitte unter Einstellungen › EDA-Portal das Passwort neu eingeben.")
 )
 
 func (d *Dienst) log() *slog.Logger {
@@ -179,6 +180,9 @@ func (d *Dienst) anlegen(ctx context.Context, eegID uuid.UUID, ausloeser string,
 	if err != nil {
 		return nil, nil, err
 	}
+	if z != nil && z.Aktiv && z.PasswortUnlesbar {
+		return nil, nil, ErrPasswortUnlesbar
+	}
 	if z == nil || !z.Aktiv || z.Email == "" || z.Passwort == "" {
 		return nil, nil, ErrNichtEingerichtet
 	}
@@ -222,7 +226,7 @@ func (d *Dienst) automatischeRunde(ctx context.Context) {
 	for _, id := range ids {
 		a, z, err := d.anlegen(ctx, id, "automatisch", nil, nil)
 		if err != nil {
-			if !errors.Is(err, ErrLaeuftSchon) && !errors.Is(err, ErrNichtEingerichtet) {
+			if !errors.Is(err, ErrLaeuftSchon) && !errors.Is(err, ErrNichtEingerichtet) && !errors.Is(err, ErrPasswortUnlesbar) {
 				d.log().Warn("eda portal: automatischer Abruf nicht gestartet", "eeg_id", id, "error", err)
 			}
 			continue

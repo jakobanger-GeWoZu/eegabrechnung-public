@@ -136,8 +136,11 @@ export default function EdaPortalAbrufKarte({ eegId, onFertig }: { eegId: string
   onFertigRef.current = onFertig;
 
   const laden = useCallback(async () => {
-    // Schalter „EDA-Portal (inoffiziell)“ unter Einstellungen › Funktionen (Menüführung).
-    // Gibt es die Schalter nicht (Route fehlt) oder fehlt der Eintrag, bleibt die Karte sichtbar.
+    // Schalter „EDA-Portal (inoffiziell)“ unter Einstellungen › Funktionen. Diese Schalter
+    // gibt es nur in Installationen mit der Menüführung (Fork), im Kern nicht: Dort antwortet
+    // die Route mit 404, das ist erwartet und wird still übergangen. Nur ein ausdrücklich
+    // ausgeschalteter Eintrag blendet die Karte aus; jede andere Antwort (404, Fehler, kein
+    // Eintrag) lässt sie sichtbar, entscheidend ist dann /eda-portal selbst.
     const f = await fetch(`/api/eegs/${eegId}/funktionen`, { cache: "no-store" }).catch(() => null);
     if (f?.ok) {
       const a: { funktionen?: { key: string; aktiv: boolean }[] } = await f.json().catch(() => ({}));
@@ -262,7 +265,12 @@ export default function EdaPortalAbrufKarte({ eegId, onFertig }: { eegId: string
       <div className="bg-white rounded-xl border border-slate-200 p-6">
         {kopf}
         <p className="text-sm text-slate-600">
-          {z.eingerichtet ? "Der Abruf ist für diese Gemeinschaft ausgeschaltet." : "Noch nicht eingerichtet."} Zugang
+          {z.passwort_unlesbar
+            ? "Das gespeicherte Passwort lässt sich nicht mehr lesen; bitte neu eingeben."
+            : z.eingerichtet
+              ? "Der Abruf ist für diese Gemeinschaft ausgeschaltet."
+              : "Noch nicht eingerichtet."}{" "}
+          Zugang
           eintragen und einschalten unter{" "}
           <Link href={`/eegs/${eegId}/settings?tab=eda-portal`} className="text-blue-700 hover:underline">
             Einstellungen › EDA-Portal

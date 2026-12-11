@@ -205,6 +205,12 @@ export default function EdaPortalZugang({ eegId, istAdmin }: { eegId: string; is
               onChange={(e) => setPasswort(e.target.value)}
               className={inputClass}
             />
+            {z.passwort_unlesbar && (
+              <p className="text-xs text-red-700 mt-1">
+                Das gespeicherte Passwort lässt sich nicht mehr lesen (z. B. weil der Schlüssel des Servers gewechselt
+                hat). Bitte das Passwort neu eingeben und speichern.
+              </p>
+            )}
           </div>
         </div>
 
