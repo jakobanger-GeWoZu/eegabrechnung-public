@@ -12,6 +12,14 @@ const csp = (frameAncestors) =>
 
 const nextConfig = {
   output: "standalone",
+  // exceljs zieht unzipper in das Client-Bundle (Lesepfad, wird nie genutzt: die App schreibt nur
+  // XLSX). unzipper >= 0.12 require()t optional @aws-sdk/client-s3, das nicht installiert ist und
+  // den Build bricht. Ein leerer Platzhalter genügt, weil der S3-Pfad nie ausgeführt wird.
+  turbopack: {
+    resolveAlias: {
+      "@aws-sdk/client-s3": "./lib/empty-module.js",
+    },
+  },
   async headers() {
     return [
       { source: "/:path*", headers: baseHeaders },

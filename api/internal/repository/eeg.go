@@ -78,6 +78,7 @@ const eegCols = `e.id, organization_id, gemeinschaft_id, gemeinschaft_typ, netzb
 	eda_imap_host, eda_imap_user, eda_imap_password_enc,
 	eda_smtp_host, eda_smtp_user, eda_smtp_password_enc, eda_smtp_from,
 	smtp_host, smtp_user, smtp_password_enc, smtp_from,
+	smtp_auth_mode, smtp_oauth_tenant_id, smtp_oauth_client_id, smtp_oauth_client_secret_enc, smtp_oauth_secret_expires_at,
 	referral_bonus_eur, referral_enabled,
 	report_chart_color_ausgetauscht, report_chart_color_restbedarf,
 	report_chart_color_einspeisung_eeg, report_chart_color_resteinspeisung,
@@ -94,6 +95,7 @@ func (r *EEGRepository) scanEEG(row interface{ Scan(...any) error }, e *domain.E
 	var edaImapHost, edaImapUser, edaImapPwEnc *string
 	var edaSmtpHost, edaSmtpUser, edaSmtpPwEnc, edaSmtpFrom *string
 	var smtpHost, smtpUser, smtpPwEnc, smtpFrom *string
+	var smtpOAuthSecretEnc string
 	// Auto-billing nullable columns
 	var autoBillingDayOfMonth *int
 	var autoBillingPeriod *string
@@ -137,6 +139,7 @@ func (r *EEGRepository) scanEEG(row interface{ Scan(...any) error }, e *domain.E
 		&edaImapHost, &edaImapUser, &edaImapPwEnc,
 		&edaSmtpHost, &edaSmtpUser, &edaSmtpPwEnc, &edaSmtpFrom,
 		&smtpHost, &smtpUser, &smtpPwEnc, &smtpFrom,
+		&e.SMTPAuthMode, &e.SMTPOAuthTenantID, &e.SMTPOAuthClientID, &smtpOAuthSecretEnc, &e.SMTPOAuthSecretExpiresAt,
 		&e.ReferralBonusEur, &e.ReferralEnabled,
 		&e.ReportChartColorAusgetauscht, &e.ReportChartColorRestbedarf,
 		&e.ReportChartColorEinspeisungEeg, &e.ReportChartColorResteinspeisung,
@@ -179,6 +182,10 @@ func (r *EEGRepository) scanEEG(row interface{ Scan(...any) error }, e *domain.E
 		e.EDASmtpPassword = r.decrypt(*edaSmtpPwEnc)
 		e.HasEdaSmtpPassword = *edaSmtpPwEnc != ""
 	}
+	if smtpOAuthSecretEnc != "" {
+		e.SMTPOAuthClientSecret = r.decrypt(smtpOAuthSecretEnc)
+		e.HasSMTPOAuthClientSecret = true
+	}
 	if smtpPwEnc != nil {
 		e.SMTPPassword = r.decrypt(*smtpPwEnc)
 		e.HasSmtpPassword = *smtpPwEnc != ""
@@ -186,7 +193,9 @@ func (r *EEGRepository) scanEEG(row interface{ Scan(...any) error }, e *domain.E
 	return nil
 }
 
-func (r *EEGRepository) Create(ctx context.Context, eeg *domain.EEG) error {
+// Create inserts a new EEG. shareType is stored in eegs.eda_share_type (RC_L/RC_R
+// for an EEG, "" for every other type; the handler validates it).
+func (r *EEGRepository) Create(ctx context.Context, eeg *domain.EEG, shareType string) error {
 	q := `INSERT INTO eegs
 	        (organization_id, gemeinschaft_id, gemeinschaft_typ, netzbetreiber, name, display_name, energy_price, producer_price,
 	         use_vat, vat_pct, meter_fee_eur, free_kwh, discount_pct,
@@ -200,8 +209,8 @@ func (r *EEGRepository) Create(ctx context.Context, eeg *domain.EEG) error {
 	         invoice_payment_notice_mode, eda_dis_model, fee_billing_mode,
 	         eda_transition_date, gruendungsdatum, strasse, plz, ort, uid_nummer,
 	         onboarding_contract_text, datev_consultant_nr, datev_client_nr,
-	         servicegebuehr_bezug_ct_kwh, servicegebuehr_einspeisung_ct_kwh)
-	      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45)
+	         servicegebuehr_bezug_ct_kwh, servicegebuehr_einspeisung_ct_kwh, eda_share_type)
+	      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46)
 	      RETURNING id, created_at`
 	if eeg.BillingPeriod == "" {
 		eeg.BillingPeriod = "monthly"
@@ -246,7 +255,7 @@ func (r *EEGRepository) Create(ctx context.Context, eeg *domain.EEG) error {
 		eeg.InvoicePaymentNoticeMode, eeg.EdaDisModel, eeg.FeeBillingMode,
 		eeg.EdaTransitionDate, eeg.Gruendungsdatum, eeg.Strasse, eeg.Plz, eeg.Ort, eeg.UidNummer,
 		eeg.OnboardingContractText, eeg.DatevConsultantNr, eeg.DatevClientNr,
-		eeg.ServicegebuehrBezugCtKwh, eeg.ServicegebuehrEinspeisungCtKwh,
+		eeg.ServicegebuehrBezugCtKwh, eeg.ServicegebuehrEinspeisungCtKwh, shareType,
 	).Scan(&eeg.ID, &eeg.CreatedAt)
 }
 
@@ -506,6 +515,7 @@ func (r *EEGRepository) ListEEGsWithIMAPCredentials(ctx context.Context) ([]*dom
 	      FROM eegs e
 	      JOIN organizations ON organizations.id = e.organization_id
 	      WHERE eda_imap_host IS NOT NULL AND eda_imap_user IS NOT NULL AND eda_imap_password_enc IS NOT NULL
+	        AND e.eda_transport = 'MAIL'
 	      ORDER BY e.name`
 	rows, err := r.db.Query(ctx, q)
 	if err != nil {

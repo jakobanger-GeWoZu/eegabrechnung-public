@@ -1,12 +1,31 @@
 import type { EEG } from "@/lib/api";
 import Link from "next/link";
 import { eegDisplayName } from "@/lib/eeg-display-name";
+import { sortHref, sortItems, type SortDir } from "@/lib/sort";
+import { SortLink } from "@/components/sort-header";
+
+export const EEG_SORT_KEYS = ["name", "typ", "id", "netzbetreiber"] as const;
+export type EEGSortKey = (typeof EEG_SORT_KEYS)[number];
 
 interface EEGTableProps {
   eegs: EEG[];
+  sort?: { key: EEGSortKey; dir: SortDir };
+  // aktuelle URL-Parameter, damit die Sortier-Links sie behalten
+  params?: Record<string, string | undefined>;
 }
 
-export default function EEGTable({ eegs }: EEGTableProps) {
+const SORT_VALUE: Record<EEGSortKey, (e: EEG) => string> = {
+  name: (e) => eegDisplayName(e),
+  typ: (e) => e.gemeinschaft_typ || "EEG",
+  id: (e) => e.gemeinschaft_id,
+  netzbetreiber: (e) => e.netzbetreiber,
+};
+
+export default function EEGTable({ eegs: unsorted, sort = { key: "name", dir: "asc" }, params = {} }: EEGTableProps) {
+  const eegs = sortItems(unsorted, SORT_VALUE[sort.key], sort.dir, (e) => eegDisplayName(e));
+  const header = (key: EEGSortKey, label: string) => (
+    <SortLink href={sortHref("/eegs", params, key, sort)} label={label} active={sort.key === key} dir={sort.dir} />
+  );
   if (eegs.length === 0) {
     return (
       <div className="bg-white rounded-xl border border-slate-200 px-6 py-16 text-center">
@@ -45,16 +64,16 @@ export default function EEGTable({ eegs }: EEGTableProps) {
         <thead>
           <tr className="border-b border-slate-200 bg-slate-50">
             <th className="text-left px-6 py-3.5 font-medium text-slate-600">
-              Name
+              {header("name", "Name")}
             </th>
             <th className="text-left px-6 py-3.5 font-medium text-slate-600">
-              Typ
+              {header("typ", "Typ")}
             </th>
             <th className="text-left px-6 py-3.5 font-medium text-slate-600">
-              Gemeinschafts-ID
+              {header("id", "Gemeinschafts-ID")}
             </th>
             <th className="text-left px-6 py-3.5 font-medium text-slate-600">
-              Netzbetreiber
+              {header("netzbetreiber", "Netzbetreiber")}
             </th>
             <th className="text-right px-6 py-3.5 font-medium text-slate-600">
               Aktionen

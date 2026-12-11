@@ -8,11 +8,21 @@ import { MeterPointStatusBadge } from "@/components/meter-point-status-badge";
 import { MeterPointAddressToggle } from "@/components/mp-address-toggle";
 import { formatAddress } from "@/lib/address";
 import { EffectiveTariffCell } from "@/components/effective-tariff";
+import { parseSort, sortHref, sortItems } from "@/lib/sort";
+import { SortLink } from "@/components/sort-header";
 
 interface Props {
   params: Promise<{ eegId: string }>;
-  searchParams: Promise<{ success?: string; error?: string; q?: string; status?: string; stichtag?: string }>;
+  searchParams: Promise<{ success?: string; error?: string; q?: string; status?: string; stichtag?: string; sort?: string; dir?: string }>;
 }
+
+// Sortierung: Mitglied wahlweise nach Nachname oder Vorname. name1 ist Vorname bzw. Firmenname,
+// name2 der Nachname; ohne Nachname (Firmen, Vereine) zählt name1 als Nachname.
+const MEMBER_SORT_KEYS = ["nachname", "vorname", "nr", "status", "email", "tarif"] as const;
+type MemberSortKey = (typeof MEMBER_SORT_KEYS)[number];
+const lastName = (m: Member) => (m.name2 || "").trim() || m.name1 || m.name;
+const firstName = (m: Member) => ((m.name2 || "").trim() ? m.name1 : "") || "";
+const memberNr = (m: Member) => m.member_number || m.mitglieds_nr || "";
 
 const STATUS_LABELS: Record<string, { label: string; color: string }> = {
   ACTIVE:     { label: "Aktiv",        color: "bg-green-100 text-green-700" },
@@ -26,7 +36,9 @@ export default async function MembersPage({ params, searchParams }: Props) {
   if (!session) redirect("/auth/signin");
 
   const { eegId } = await params;
-  const { q: qParam, status, stichtag: stichtagParam, success: successParam, error: errorParam } = await searchParams;
+  const sp = await searchParams;
+  const { q: qParam, status, stichtag: stichtagParam, success: successParam, error: errorParam } = sp;
+  const sort = parseSort(sp.sort, sp.dir, MEMBER_SORT_KEYS, "nr");
   const q = qParam || "";
   const statusFilter = status || "";
   const stichtag = stichtagParam || "";
@@ -58,6 +70,37 @@ export default async function MembersPage({ params, searchParams }: Props) {
       (m.mitglieds_nr || "").toLowerCase().includes(search);
     return matchesStatus && matchesQ;
   });
+
+  const sortValue: Record<MemberSortKey, (m: Member) => string> = {
+    nachname: lastName,
+    vorname: (m) => firstName(m) || lastName(m),
+    nr: memberNr,
+    status: (m) => (STATUS_LABELS[m.status || "ACTIVE"]?.label ?? m.status ?? ""),
+    email: (m) => m.email || "",
+    tarif: (m) => m.effective_tariff?.name || "",
+  };
+  const sorted = sortItems(
+    filtered,
+    sortValue[sort.key],
+    sort.dir,
+    sort.key === "vorname" ? lastName : sort.key === "nachname" ? firstName : lastName,
+    memberNr,
+  );
+  const membersPath = `/eegs/${eegId}/members`;
+  const header = (key: MemberSortKey, label: string) => (
+    <SortLink href={sortHref(membersPath, sp, key, sort)} label={label} active={sort.key === key} dir={sort.dir} />
+  );
+  // Spalte „Mitglied“: sortiert nach der gewählten Namensart, darunter der Umschalter Nachname/Vorname.
+  const nameKey: MemberSortKey = sort.key === "vorname" ? "vorname" : "nachname";
+  const nameModeLink = (key: "nachname" | "vorname", label: string) => (
+    <Link
+      href={sortHref(membersPath, sp, key, sort.key === key ? sort : { key, dir: "desc" })}
+      scroll={false}
+      className={sort.key === key ? "text-blue-700 font-semibold" : "hover:text-slate-700"}
+    >
+      {label}
+    </Link>
+  );
 
   async function deleteMemberAction(formData: FormData) {
     "use server";
@@ -171,6 +214,8 @@ export default async function MembersPage({ params, searchParams }: Props) {
             className="px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
         </div>
+        {sp.sort && <input type="hidden" name="sort" value={sort.key} />}
+        {sp.dir && <input type="hidden" name="dir" value={sort.dir} />}
         <MeterPointAddressToggle />
         <button
           type="submit"
@@ -211,21 +256,37 @@ export default async function MembersPage({ params, searchParams }: Props) {
           <table className="w-full text-sm table-fixed min-w-[900px]">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50">
-                <th className="text-left px-3 py-3.5 font-medium text-slate-600 w-[13%]">Mitglied</th>
-                <th className="text-left px-1.5 py-3.5 font-medium text-slate-600 w-[56px]">Nr.</th>
-                <th className="text-left px-1.5 py-3.5 font-medium text-slate-600 w-[92px]">Status</th>
-                <th className="text-left px-3 py-3.5 font-medium text-slate-600 w-[13%]">E-Mail</th>
-                <th className="text-left px-3 py-3.5 font-medium text-slate-600 w-[10%]">Tarifplan</th>
-                <th className="text-left px-3 py-3.5 font-medium text-slate-600 w-[39%]">Zählpunkte</th>
+                <th className="text-left px-3 py-3.5 font-medium text-slate-600 w-[120px]">{header("nr", "Nr.")}</th>
+                <th className="text-left px-3 py-2 font-medium text-slate-600 w-[13%]">
+                  {header(nameKey, "Mitglied")}
+                  <div className="text-[10px] font-normal text-slate-400 mt-0.5">
+                    {nameModeLink("nachname", "Nachname")} · {nameModeLink("vorname", "Vorname")}
+                  </div>
+                </th>
+                <th className="text-left px-1.5 py-3.5 font-medium text-slate-600 w-[92px]">{header("status", "Status")}</th>
+                <th className="text-left px-3 py-3.5 font-medium text-slate-600 w-[12%]">{header("email", "E-Mail")}</th>
+                <th className="text-left px-3 py-3.5 font-medium text-slate-600 w-[10%]">{header("tarif", "Tarifplan")}</th>
+                <th className="text-left px-3 py-3.5 font-medium text-slate-600 w-[38%]">Zählpunkte</th>
                 <th className="text-right px-3 py-3.5 font-medium text-slate-600 w-[13%]">Aktionen</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filtered.map((member) => {
+              {sorted.map((member) => {
                 const st = member.status || "ACTIVE";
                 const statusMeta = STATUS_LABELS[st] || { label: st, color: "bg-slate-100 text-slate-600" };
                 return (
                   <tr key={member.id} className="hover:bg-slate-50 transition-colors">
+                    <td className="px-3 py-4 whitespace-nowrap">
+                      <div className="font-medium text-slate-900">{member.member_number || member.mitglieds_nr || "—"}</div>
+                      {member.kundenkonto && (
+                        <div
+                          className="text-slate-400 text-xs"
+                          title={`Kundenkonto ${member.kundenkonto}`}
+                        >
+                          KK {member.kundenkonto}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-3 py-4 truncate">
                       <Link
                         href={`/eegs/${eegId}/members/${member.id}`}
@@ -233,17 +294,6 @@ export default async function MembersPage({ params, searchParams }: Props) {
                       >
                         {member.name}
                       </Link>
-                    </td>
-                    <td className="px-1.5 py-4 text-slate-600 font-mono text-xs truncate">
-                      <div className="truncate">{member.member_number || member.mitglieds_nr || "—"}</div>
-                      {member.kundenkonto && (
-                        <div
-                          className="truncate text-slate-400 text-[10px]"
-                          title={`Kundenkonto ${member.kundenkonto}`}
-                        >
-                          KK {member.kundenkonto}
-                        </div>
-                      )}
                     </td>
                     <td className="px-1.5 py-4">
                       <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium ${statusMeta.color}`}>

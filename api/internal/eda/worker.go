@@ -39,6 +39,10 @@ var viennaLoc = func() *time.Location {
 type Worker struct {
 	db               *pgxpool.Pool
 	transport        types.Transport // used for FILE and PONTON modes
+	// ponton is the shared PONTON X/P transport in MAIL mode ("hybrid"): EEGs whose
+	// eegs.eda_transport is PONTON send and receive through it, all others keep
+	// using their own edanet mailbox. nil = no Messenger configured.
+	ponton           types.Transport
 	transportMode    string
 	encKey           []byte // AES-256 key for decrypting per-EEG credentials
 	pollInterval     time.Duration
@@ -65,6 +69,13 @@ type Worker struct {
 	// concurrent/back-to-back sends can't hit the same account without spacing.
 	smtpRateMu     sync.Mutex
 	smtpNextSendAt map[string]time.Time
+}
+
+// WithPonton enables hybrid operation in MAIL mode: EEGs switched to the PONTON
+// transport (eegs.eda_transport) use tr, everyone else stays on e-mail.
+func (w *Worker) WithPonton(tr types.Transport) *Worker {
+	w.ponton = tr
+	return w
 }
 
 // NewWorker creates a Worker. pollInterval controls how often the transport
@@ -211,11 +222,40 @@ func (w *Worker) poll(ctx context.Context) {
 // For MAIL mode, it polls each EEG's individual IMAP mailbox.
 func (w *Worker) receiveInbound(ctx context.Context) error {
 	if w.transportMode == "MAIL" {
-		return w.receiveInboundPerEEG(ctx)
+		err := w.receiveInboundPerEEG(ctx)
+		if w.ponton != nil {
+			// The Messenger is polled independently of the mailboxes: a failing IMAP
+			// account must not hold back Ponton documents and vice versa.
+			if perr := w.receiveInboundPonton(ctx); perr != nil {
+				w.log.Error("ponton inbound poll failed", "error", perr)
+				if err == nil {
+					err = perr
+				}
+			}
+		}
+		return err
 	}
 	msgs, err := w.transport.Poll(ctx)
 	if err != nil {
 		return fmt.Errorf("transport.Poll: %w", err)
+	}
+	return w.processInboundMessages(ctx, msgs)
+}
+
+// receiveInboundPonton drains the shared Messenger and processes what arrived.
+func (w *Worker) receiveInboundPonton(ctx context.Context) error {
+	// Only talk to the Messenger once at least one EEG actually uses it, so a
+	// configured-but-unused (or stale) EDA_PONTON_URL causes no traffic or errors.
+	ids, err := w.eegRepo.PontonMarktpartnerIDs(ctx)
+	if err != nil {
+		return fmt.Errorf("list ponton EEGs: %w", err)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	msgs, err := w.ponton.Poll(ctx)
+	if err != nil {
+		return fmt.Errorf("ponton Poll: %w", err)
 	}
 	return w.processInboundMessages(ctx, msgs)
 }
@@ -308,13 +348,43 @@ func (w *Worker) pollMailboxGroup(ctx context.Context, group []*domain.EEG) {
 		w.log.Error("IMAP poll failed", "eeg_id", primary.ID, "eeg_name", primary.Name, "error", err)
 		return
 	}
-	if err := w.processInboundMessages(ctx, msgs); err != nil {
-		w.log.Error("processInboundMessages failed", "eeg_id", primary.ID, "eeg_name", primary.Name, "error", err)
+	if len(msgs) == 0 {
+		return
+	}
+	persisted := w.processInbound(ctx, msgs)
+
+	// Only what is in the database is marked as \Seen. Everything else stays unread
+	// in the mailbox and comes back with the next poll: a worker that is stopped,
+	// loses the database or runs out of its time budget in the middle of a batch
+	// loses no message. The marking itself must not depend on ctx, which may be
+	// the very thing that ended the batch (shutdown, inbound deadline).
+	if left := len(msgs) - len(persisted); left > 0 {
+		w.log.Warn("inbound messages not stored — left unread for the next poll",
+			"eeg_id", primary.ID, "eeg_name", primary.Name, "count", left)
+	}
+	ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := mt.MarkSeen(ackCtx, persisted); err != nil {
+		// Harmless: they are fetched again and skipped as duplicates, then marked.
+		w.log.Warn("failed to mark stored messages as seen — they will be fetched again and skipped as duplicates",
+			"eeg_id", primary.ID, "eeg_name", primary.Name, "count", len(persisted), "error", err)
 	}
 }
 
 // processInboundMessages handles a slice of inbound messages from any transport.
 func (w *Worker) processInboundMessages(ctx context.Context, msgs []*types.Message) error {
+	w.processInbound(ctx, msgs)
+	return nil
+}
+
+// processInbound stores and routes inbound messages and returns the ones that are
+// persisted: stored in eda_messages now, already there (duplicate), or — if the
+// insert failed — at least recorded with their payload in eda_errors. A transport
+// that can acknowledge per message (MAIL: \Seen) acknowledges exactly these.
+// Whether the routing after the insert succeeded does not matter here: the
+// message is in the database either way.
+func (w *Worker) processInbound(ctx context.Context, msgs []*types.Message) []*types.Message {
+	persisted := make([]*types.Message, 0, len(msgs))
 
 	for _, msg := range msgs {
 		// DUPL deduplication: skip if we already processed this MessageID.
@@ -324,6 +394,7 @@ func (w *Worker) processInboundMessages(ctx context.Context, msgs []*types.Messa
 				w.log.Warn("DUPL check failed", "message_id", msg.ID, "error", dupErr)
 			} else if dup {
 				w.log.Info("skipping duplicate inbound message", "message_id", msg.ID)
+				persisted = append(persisted, msg)
 				continue
 			}
 		}
@@ -334,9 +405,17 @@ func (w *Worker) processInboundMessages(ctx context.Context, msgs []*types.Messa
 				"message_id", msg.ID,
 				"error", err,
 			)
-			w.storeError(ctx, nil, msg, err)
+			// Not in eda_messages. If at least the dead-letter record with the
+			// payload was written, the message may be acknowledged; if that failed
+			// too (database unreachable, context ended), it must be delivered again.
+			if recErr := w.recordError(ctx, nil, msg, err); recErr != nil {
+				w.log.Warn("failed to persist EDA error record", "error", recErr)
+			} else {
+				persisted = append(persisted, msg)
+			}
 			continue
 		}
+		persisted = append(persisted, msg)
 
 		switch {
 		case msg.Process == ProcessCRMsg:
@@ -521,7 +600,7 @@ func (w *Worker) processInboundMessages(ctx context.Context, msgs []*types.Messa
 						"error", err,
 					)
 				} else if notifProc.MeterPointID != nil && notifProc.ParticipationFactor != nil {
-					if err := w.participationRepo.UpsertFactor(ctx, notifProc.EegID, *notifProc.MeterPointID, *notifProc.ParticipationFactor, shareTypeOrDefault(notifProc.ShareType), time.Now(), ""); err != nil {
+					if err := w.participationRepo.UpsertFactor(ctx, notifProc.EegID, *notifProc.MeterPointID, *notifProc.ParticipationFactor, shareTypeOrDefault(notifProc.ShareType), factorValidFrom(notifProc.ValidFrom, time.Now()), ""); err != nil {
 						w.log.Warn("ANTWORT_CPF: failed to apply confirmed participation factor",
 							"process_id", notifProc.ID,
 							"meter_point_id", *notifProc.MeterPointID,
@@ -575,11 +654,18 @@ func (w *Worker) processInboundMessages(ctx context.Context, msgs []*types.Messa
 			w.notifyUnhandledInbound(ctx, msg)
 		}
 	}
-	return nil
+	return persisted
 }
 
 // storeError persists a failed inbound message to eda_errors for operator review.
 func (w *Worker) storeError(ctx context.Context, eegID *uuid.UUID, msg *types.Message, cause error) {
+	if err := w.recordError(ctx, eegID, msg, cause); err != nil {
+		w.log.Warn("failed to persist EDA error record", "error", err)
+	}
+}
+
+// recordError writes the dead-letter record and reports whether that worked.
+func (w *Worker) recordError(ctx context.Context, eegID *uuid.UUID, msg *types.Message, cause error) error {
 	e := &domain.EDAError{
 		Direction:   types.DirectionInbound,
 		MessageType: msg.Process,
@@ -590,9 +676,7 @@ func (w *Worker) storeError(ctx context.Context, eegID *uuid.UUID, msg *types.Me
 	if eegID != nil {
 		e.EegID = eegID
 	}
-	if err := w.edaErrorRepo.Create(ctx, e); err != nil {
-		w.log.Warn("failed to persist EDA error record", "error", err)
-	}
+	return w.edaErrorRepo.Create(ctx, e)
 }
 
 // handleEDASendError processes an EDASendError response from the edanet gateway.
@@ -2008,6 +2092,19 @@ func (w *Worker) sendJob(ctx context.Context, job edaJob) (*types.Message, error
 		if err != nil || eeg == nil {
 			return nil, fmt.Errorf("EEG %s not found for MAIL send: %w", job.payload.EegID, err)
 		}
+		// Per-EEG choice of the transport. A read error falls back to MAIL: that is
+		// the pre-Ponton behaviour and never silently loses the message.
+		edaTransport, terr := w.eegRepo.EdaTransport(ctx, job.payload.EegID)
+		if terr != nil {
+			w.log.Warn("eda transport lookup failed, using MAIL", "eeg_id", job.payload.EegID, "error", terr)
+			edaTransport = repository.EdaTransportMail
+		}
+		if edaTransport == repository.EdaTransportPonton {
+			if w.ponton == nil {
+				return nil, fmt.Errorf("EEG %s is set to the PONTON transport but the worker has no Ponton configured (EDA_PONTON_URL)", eeg.Name)
+			}
+			return msg, w.ponton.Send(ctx, msg)
+		}
 		if err := w.reserveSMTPSlot(ctx, eeg.EDASmtpHost+"|"+eeg.EDASmtpUser); err != nil {
 			return nil, fmt.Errorf("reserve SMTP slot: %w", err)
 		}
@@ -2307,7 +2404,7 @@ func (w *Worker) sendEDAErrorNotification(ctx context.Context, proc *domain.EDAP
 	msgBuilder.WriteString("\r\n")
 	msgBuilder.WriteString(htmlBody)
 
-	smtpCfgEDA := invoicepkg.SMTPConfig{Host: eeg.SMTPHost, From: eeg.SMTPFrom, Username: eeg.SMTPUser, Password: eeg.SMTPPassword}
+	smtpCfgEDA := invoicepkg.SMTPConfigFromEEG(eeg)
 	waitNoticeSlot()
 	if err := invoicepkg.SendLogged(ctx, w.emailLogRepo, smtpCfgEDA, eeg.ID, "eda_error", eeg.SMTPFrom, subject, nil, nil, []byte(msgBuilder.String())); err != nil {
 		w.log.Warn("EDA error notification email failed",
@@ -2390,7 +2487,7 @@ func (w *Worker) notifyDirectionMismatch(ctx context.Context, mp *domain.MeterPo
 	msgBuilder.WriteString("\r\n")
 	msgBuilder.WriteString(htmlBody)
 
-	smtpCfg := invoicepkg.SMTPConfig{Host: eeg.SMTPHost, From: eeg.SMTPFrom, Username: eeg.SMTPUser, Password: eeg.SMTPPassword}
+	smtpCfg := invoicepkg.SMTPConfigFromEEG(eeg)
 	if err := invoicepkg.SendLogged(ctx, w.emailLogRepo, smtpCfg, eeg.ID, "eda_direction_mismatch", eeg.SMTPFrom, subject, nil, nil, []byte(msgBuilder.String())); err != nil {
 		w.log.Warn("direction mismatch notification email failed", "meter_point_id", mp.ID, "error", err)
 		return
@@ -2439,10 +2536,7 @@ func (w *Worker) sendSmartmeterInfoEmail(ctx context.Context, proc *domain.EDAPr
 		return
 	}
 
-	memberName := member.Name1
-	if member.Name2 != "" {
-		memberName = member.Name2 + " " + member.Name1
-	}
+	memberName := member.FullName()
 
 	portalSection := ""
 	if portalApprovalURL != "" {
@@ -2475,7 +2569,7 @@ func (w *Worker) sendSmartmeterInfoEmail(ctx context.Context, proc *domain.EDAPr
 	msgBuilder.WriteString(htmlBody)
 
 	memID := member.ID
-	smtpCfg := invoicepkg.SMTPConfig{Host: eeg.SMTPHost, From: eeg.SMTPFrom, Username: eeg.SMTPUser, Password: eeg.SMTPPassword}
+	smtpCfg := invoicepkg.SMTPConfigFromEEG(eeg)
 	if err := invoicepkg.SendLogged(ctx, w.emailLogRepo, smtpCfg, eeg.ID, "eda_smartmeter_info", member.Email, subject, &memID, nil, []byte(msgBuilder.String())); err != nil {
 		w.log.Warn("smartmeter info email failed", "member_id", member.ID, "error", err)
 		return
@@ -2572,7 +2666,7 @@ func (w *Worker) sendAnmeldungConfirmationEmail(ctx context.Context, meterPointI
 	msgBuilder.WriteString(htmlBody)
 
 	memID := member.ID
-	smtpCfgConf := invoicepkg.SMTPConfig{Host: eeg.SMTPHost, From: eeg.SMTPFrom, Username: eeg.SMTPUser, Password: eeg.SMTPPassword}
+	smtpCfgConf := invoicepkg.SMTPConfigFromEEG(eeg)
 	if err := invoicepkg.SendLogged(ctx, w.emailLogRepo, smtpCfgConf, eeg.ID, "eda_confirmation", member.Email, subject, &memID, nil, []byte(msgBuilder.String())); err != nil {
 		w.log.Warn("anmeldung confirmation email failed", "member_id", member.ID, "error", err)
 	} else {
@@ -2583,6 +2677,15 @@ func (w *Worker) sendAnmeldungConfirmationEmail(ctx context.Context, meterPointI
 // shareTypeOrDefault returns the ShareType recorded on the EDA process (what was
 // actually sent as ECType); processes created before ShareType was derived from the
 // Gemeinschaftstyp may have it empty.
+// factorValidFrom is the day a confirmed Teilnahmefaktor takes effect: the date requested
+// in the process, or now for processes without one.
+func factorValidFrom(requested *time.Time, now time.Time) time.Time {
+	if requested != nil && !requested.IsZero() {
+		return *requested
+	}
+	return now
+}
+
 func shareTypeOrDefault(s string) string {
 	if s == "" {
 		return "GC"
