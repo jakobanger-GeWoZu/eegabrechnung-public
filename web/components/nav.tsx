@@ -198,10 +198,13 @@ export default function Nav({ session }: NavProps) {
   // Wartende Beitritte neben "Mitglieder"; nach jedem Seitenwechsel neu gezählt (z. B. nach dem Aufnehmen).
   const offeneBeitritte = useOffeneBeitritte(currentEegId, stand.beitritte === true, pathname);
 
-  // Close mobile nav on route change
+  // Mobiles Menü schließen, sobald sich Pfad oder Suchparameter ändern (z. B. ?tab= in den
+  // Einstellungen); Klicks auf Links im Menü schließen es zusätzlich direkt (onClickCapture unten),
+  // auch wenn das Ziel die aktuelle Seite ist.
+  const suchParameter = searchParams.toString();
   useEffect(() => {
     setMobileOpen(false);
-  }, [pathname]);
+  }, [pathname, suchParameter]);
 
   // Open search with '/' key
   useEffect(() => {
@@ -271,7 +274,9 @@ export default function Nav({ session }: NavProps) {
       />
     )}
 
-    <aside className={`fixed top-0 left-0 h-full w-64 bg-white border-r border-slate-200 flex flex-col z-30 transition-transform duration-200 ${mobileOpen ? "translate-x-0" : "-translate-x-full sm:translate-x-0"}`}>
+    <aside
+      onClickCapture={(e) => { if ((e.target as HTMLElement).closest("a")) setMobileOpen(false); }}
+      className={`fixed top-0 left-0 h-full w-64 bg-white border-r border-slate-200 flex flex-col z-30 transition-transform duration-200 ${mobileOpen ? "translate-x-0" : "-translate-x-full sm:translate-x-0"}`}>
       {/* Brand */}
       <div className="px-5 py-4 border-b border-slate-200 flex-shrink-0">
         <Link href="/dashboard" className="flex items-center gap-3">
