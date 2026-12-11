@@ -23,6 +23,7 @@ interface PreviewResult {
   identical_rows: number;
   conflict_rows: number;
   skipped_meters: number;
+  warnings?: string[] | null;
 }
 
 interface ImportResult {
@@ -32,6 +33,7 @@ interface ImportResult {
   meter_points?: number;
   message?: string;
   errors?: string[];
+  warnings?: string[];
   mode?: string;
 }
 
@@ -271,6 +273,13 @@ export default function FileUploadSection({
                   </p>
                 )}
               </div>
+              {result.warnings && result.warnings.length > 0 && (
+                <ul className="mt-2 space-y-0.5 list-disc list-inside">
+                  {result.warnings.map((w, i) => (
+                    <li key={i} className="text-xs text-amber-700">{w}</li>
+                  ))}
+                </ul>
+              )}
               {result.errors && result.errors.length > 0 && (
                 <ul className="mt-2 space-y-0.5 list-disc list-inside">
                   {result.errors.map((e, i) => (
@@ -371,6 +380,11 @@ export default function FileUploadSection({
                   ⚠ {preview.skipped_meters} Zählpunkt(e) nicht gefunden und übersprungen.
                 </p>
               )}
+              {preview.warnings?.map((w, i) => (
+                <p key={i} className="text-xs text-amber-700 mb-3">
+                  ⚠ {w}
+                </p>
+              ))}
 
               {hasOverlap ? (
                 <div className="space-y-2">

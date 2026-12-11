@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -70,6 +71,14 @@ type EEGBackup struct {
 	// 20261203150000_xlsx_zeitstempel_wien). Fehlt das Feld, stammt die Datei aus der Zeit
 	// davor; ihre Excel-Werte werden beim Restore wie in der Migration verschoben.
 	XlsxZeitWien bool `json:"xlsx_zeit_wien,omitempty"`
+}
+
+// wallTimeNotInVienna meldet, ob die als UTC gespeicherte Wanduhrzeit ts in Wien nicht
+// vorkommt (02:00–02:59 am Tag der Umstellung auf Sommerzeit).
+func wallTimeNotInVienna(ts time.Time) bool {
+	w := ts.UTC()
+	v := time.Date(w.Year(), w.Month(), w.Day(), w.Hour(), w.Minute(), w.Second(), 0, viennaLoc)
+	return v.Hour() != w.Hour() || v.Minute() != w.Minute()
 }
 
 // BackupHandler handles EEG data export and restore.
@@ -861,6 +870,8 @@ func (h *BackupHandler) restoreInTx(ctx context.Context, targetEEGID, backupEEGI
 		// Wiener Wanduhrzeit als UTC. Sie werden wie in der Migration
 		// 20261203150000_xlsx_zeitstempel_wien verschoben und erst nach den übrigen
 		// Werten eingefügt, damit bei gleichem Zeitpunkt der Wert der anderen Quelle bleibt.
+		// Mehrdeutige Uhrzeiten (doppelte Stunde im Oktober) gelten wie in der Migration als
+		// Sommerzeit, weil der alte Import dort die erste Zeile behielt.
 		insertReading := func(rd domain.EnergyReading, src string, shift bool) error {
 			qual := rd.Quality
 			if qual == "" {
@@ -868,9 +879,11 @@ func (h *BackupHandler) restoreInTx(ctx context.Context, targetEEGID, backupEEGI
 			}
 			_, err := tx.Exec(ctx, `INSERT INTO energy_readings
 				(meter_point_id, ts, wh_total, wh_community, wh_self, source, quality)
-				VALUES ($1, CASE WHEN $8::bool
-				                 THEN ($2::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Vienna'
-				                 ELSE $2::timestamptz END,
+				VALUES ($1, CASE WHEN NOT $8::bool THEN $2::timestamptz
+				                 WHEN ((($2::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Vienna') - interval '1 hour')
+				                          AT TIME ZONE 'Europe/Vienna' = ($2::timestamptz AT TIME ZONE 'UTC')
+				                 THEN (($2::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Vienna') - interval '1 hour'
+				                 ELSE ($2::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Vienna' END,
 				        $3,$4,$5,$6,$7)
 				ON CONFLICT (meter_point_id, ts) DO NOTHING`,
 				rd.MeterPointID, rd.Ts, rd.WhTotal, rd.WhCommunity, rd.WhSelf, src, qual, shift,
@@ -891,6 +904,11 @@ func (h *BackupHandler) restoreInTx(ctx context.Context, targetEEGID, backupEEGI
 				return summary, fmt.Errorf("insert reading: %w", err)
 			}
 		}
+		// Uhrzeiten, die es in Wien nicht gibt (Sommerzeit-Lücke), zuletzt: Fallen sie auf
+		// einen schon belegten Zeitpunkt, bleibt der Wert mit der echten Uhrzeit (wie Migration).
+		sort.SliceStable(legacyXlsx, func(i, j int) bool {
+			return !wallTimeNotInVienna(legacyXlsx[i].Ts) && wallTimeNotInVienna(legacyXlsx[j].Ts)
+		})
 		for _, rd := range legacyXlsx {
 			if err := insertReading(rd, "xlsx", true); err != nil {
 				return summary, fmt.Errorf("insert reading: %w", err)
