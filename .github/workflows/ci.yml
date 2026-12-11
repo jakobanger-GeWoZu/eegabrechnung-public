@@ -35,6 +35,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npx tsc --noEmit
+      # Menüführung: jede Seite und jeder Einstellungs-Reiter muss in lib/navigation.ts stehen.
+      - run: node --experimental-strip-types --test lib/navigation.test.mjs
       # Voller Produktionsbuild: tsc allein fängt Bundler-Fehler (z. B. nicht auflösbare require()s
       # in Abhängigkeiten) nicht ab.
       - run: npm run build

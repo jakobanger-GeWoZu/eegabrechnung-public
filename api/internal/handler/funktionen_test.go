@@ -53,7 +53,7 @@ func TestBerechneFunktionenEDAMitZugangGesperrt(t *testing.T) {
 func TestBerechneFunktionenEDAPortal(t *testing.T) {
 	for _, f := range berechneFunktionen(map[string]bool{"eda_portal": true}, funktionsLage{}) {
 		if f.Key == "eda_portal" {
-			t.Fatal("ohne EDA_PORTAL_ENABLED darf es den Schalter nicht geben")
+			t.Fatal("ohne EDA-Portal-Abruf darf es den Schalter nicht geben")
 		}
 	}
 	got := berechneFunktionen(map[string]bool{}, funktionsLage{EDAPortalVerfuegbar: true})
@@ -61,7 +61,7 @@ func TestBerechneFunktionenEDAPortal(t *testing.T) {
 		t.Errorf("EDA-Portal neu: %+v, want aus", f)
 	}
 	if f := funktionAus(t, got, "eda"); f.Aktiv {
-		t.Error("E-Mail-Anbindung und Portal sind getrennte Schalter")
+		t.Error("EDA und EDA-Portal sind getrennte Schalter")
 	}
 	got = berechneFunktionen(map[string]bool{"eda_portal": false}, funktionsLage{EDAPortalVerfuegbar: true, EDAPortalZugang: true})
 	if f := funktionAus(t, got, "eda_portal"); !f.Aktiv || !f.Gesperrt || f.Grund == "" {
@@ -70,15 +70,14 @@ func TestBerechneFunktionenEDAPortal(t *testing.T) {
 }
 
 func TestIstFunktion(t *testing.T) {
-	t.Setenv("EDA_PORTAL_ENABLED", "")
-	if istFunktion("eda_portal") {
-		t.Error("eda_portal ohne EDA_PORTAL_ENABLED")
+	if istFunktion("eda_portal", funktionsLage{}) {
+		t.Error("eda_portal ohne installierten EDA-Portal-Abruf")
 	}
-	t.Setenv("EDA_PORTAL_ENABLED", "true")
-	if !istFunktion("eda_portal") {
-		t.Error("eda_portal mit EDA_PORTAL_ENABLED")
+	if !istFunktion("eda_portal", funktionsLage{EDAPortalVerfuegbar: true}) {
+		t.Error("eda_portal mit EDA-Portal-Abruf")
 	}
-	if !istFunktion("eda") || istFunktion("kostenvergleich") || istFunktion("") {
+	l := funktionsLage{}
+	if !istFunktion("eda", l) || istFunktion("kostenvergleich", l) || istFunktion("", l) {
 		t.Error("istFunktion kennt nur die Liste")
 	}
 }

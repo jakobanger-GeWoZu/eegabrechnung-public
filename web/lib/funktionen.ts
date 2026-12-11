@@ -14,11 +14,15 @@ export interface FunktionenAntwort {
   nowcast_verfuegbar: boolean;
 }
 
-/** Ohne Antwort (API alt oder nicht erreichbar) wird nichts ausgeblendet. */
+/** Schalter, die es nur gibt, wenn die API sie liefert (eigener Beitrag, nicht immer installiert). */
+const NUR_VOM_SERVER: FunktionKey[] = ["eda_portal"];
+
+/** Ohne Antwort (API alt oder nicht erreichbar) wird nichts ausgeblendet, außer Funktionen,
+ *  die die Installation vielleicht gar nicht hat (sonst zeigte das Menü tote Einträge). */
 export function standAus(a: FunktionenAntwort | null): FunktionenStand {
   const out: FunktionenStand = {};
   if (!a) {
-    for (const f of FUNKTIONEN) out[f.key] = true;
+    for (const f of FUNKTIONEN) out[f.key] = !NUR_VOM_SERVER.includes(f.key);
     return out;
   }
   for (const f of a?.funktionen ?? []) out[f.key] = f.aktiv;

@@ -2,9 +2,12 @@
 //   node --experimental-strip-types --test lib/navigation.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   BEREICHE, EINSTELLUNGEN, FUNKTIONEN, findeOrt, findeEinstellung, istEinstellungsseite,
-  ausgeschalteteFunktion, bereichHref, sichtbareReiter,
+  ausgeschalteteFunktion, bereichHref, sichtbareReiter, BENUTZERVERWALTUNG_REITER,
 } from "./navigation.ts";
 
 const alle = Object.fromEntries(FUNKTIONEN.map((f) => [f.key, true]));
@@ -33,7 +36,7 @@ test("Einstellungsseiten gehören nicht zu einem Bereich", () => {
   assert.ok(!istEinstellungsseite("settings/email-log"));
   assert.ok(!istEinstellungsseite("members"));
   assert.equal(findeEinstellung("settings", null).label, "Allgemein");
-  assert.equal(findeEinstellung("settings", "eda").label, "EDA über E-Mail");
+  assert.equal(findeEinstellung("settings", "eda").label, "EDA");
   assert.equal(findeEinstellung("settings", "eda-portal").label, "EDA-Portal");
   assert.equal(findeEinstellung("settings", "auswertungen").label, "Diagrammfarben");
   assert.equal(findeEinstellung("settings/funktionen", null).label, "Funktionen");
@@ -68,4 +71,48 @@ test("Grenzen aus docs/navigation.md", () => {
   assert.equal(new Set(pfade).size, pfade.length, "jeder Reiterpfad nur einmal");
   const labels = EINSTELLUNGEN.flatMap((g) => g.eintraege.map((e) => e.label));
   assert.equal(new Set(labels).size, labels.length);
+});
+
+// Jede Seite unter app/eegs/[eegId] muss über die Navigation erreichbar sein: als Reiter
+// (auch Detailseiten darunter, z. B. members/[memberId]) oder als Einstellungs-Eintrag.
+// Schlägt dieser Test fehl, fehlt eine neue Seite in navigation.ts.
+const webDir = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** Verzeichnisse mit page.tsx unter basis, relativ zu basis ("" = basis selbst). */
+function seiten(basis, dir = basis) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) out.push(...seiten(basis, p));
+    else if (name === "page.tsx") out.push(relative(basis, dir).split(sep).join("/"));
+  }
+  return out;
+}
+
+test("Jede EEG-Seite ist in der Navigation eingeordnet", () => {
+  const basis = join(webDir, "app/eegs/[eegId]");
+  const pfade = seiten(basis);
+  assert.ok(pfade.length > 30, "Seiten gefunden");
+  for (const p of pfade) {
+    // Platzhalter wie [memberId] durch einen Beispielwert ersetzen
+    const rest = p.replace(/\[[^\]]+\]/g, "x");
+    assert.ok(findeOrt(rest) !== null || istEinstellungsseite(rest), `Seite ${p || "(Übersicht)"} fehlt in navigation.ts`);
+  }
+});
+
+test("Jeder Reiter der Einstellungsseite hat einen Eintrag in der Seitenleiste", () => {
+  const src = readFileSync(join(webDir, "app/eegs/[eegId]/settings/page.tsx"), "utf8");
+  const block = src.slice(src.indexOf("const TABS = ["), src.indexOf("] as const"));
+  const tabs = [...block.matchAll(/key: "([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(tabs.length >= 10, "Reiter gefunden");
+  const eingetragen = EINSTELLUNGEN.flatMap((g) => g.eintraege).filter((e) => e.pfad === "settings").map((e) => e.tab);
+  for (const t of tabs) assert.ok(eingetragen.includes(t), `Einstellungs-Reiter ${t} fehlt in navigation.ts`);
+});
+
+test("Jede Seite unter app/admin hat einen Reiter der Benutzerverwaltung", () => {
+  const basis = join(webDir, "app/admin");
+  for (const p of seiten(basis)) {
+    const href = "/admin/" + p;
+    assert.ok(BENUTZERVERWALTUNG_REITER.some((r) => href === r.href || href.startsWith(r.href + "/")), `Seite ${href} fehlt`);
+  }
 });

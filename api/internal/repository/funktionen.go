@@ -43,13 +43,15 @@ func (r *EEGRepository) SetFunktion(ctx context.Context, eegID uuid.UUID, funkti
 }
 
 // FunktionsSpalten returns the switches that live in their own eegs columns
-// (referral_enabled, extra_meters_enabled) and whether EDA credentials are stored.
+// (referral_enabled, extra_meters_enabled) and whether EDA is in use: EDA credentials
+// (IMAP/SMTP) are stored or the EEG sends over PONTON (eda_transport).
 func (r *EEGRepository) FunktionsSpalten(ctx context.Context, eegID uuid.UUID) (werbepraemien, zusatzzaehler, edaZugang bool, err error) {
 	err = r.db.QueryRow(ctx, `
 		SELECT referral_enabled, extra_meters_enabled,
 		       COALESCE(eda_imap_host, '') <> '' OR COALESCE(eda_imap_user, '') <> ''
 		       OR COALESCE(eda_imap_password_enc, '') <> '' OR COALESCE(eda_smtp_host, '') <> ''
 		       OR COALESCE(eda_smtp_user, '') <> '' OR COALESCE(eda_smtp_password_enc, '') <> ''
+		       OR eda_transport = 'PONTON'
 		FROM eegs WHERE id = $1`, eegID).Scan(&werbepraemien, &zusatzzaehler, &edaZugang)
 	if err != nil {
 		return false, false, false, fmt.Errorf("get funktions-spalten: %w", err)
@@ -57,17 +59,20 @@ func (r *EEGRepository) FunktionsSpalten(ctx context.Context, eegID uuid.UUID) (
 	return werbepraemien, zusatzzaehler, edaZugang, nil
 }
 
-// EDAPortalZugangAktiv reports whether the EEG has an active EDA-Portal access
-// (eda_portal_zugang.aktiv). The table comes from the EDA-Portal-Abruf (own branch,
-// EDA_PORTAL_ENABLED); without it the answer is false, so this branch stays mergeable alone.
-func (r *EEGRepository) EDAPortalZugangAktiv(ctx context.Context, eegID uuid.UUID) (bool, error) {
+// EDAPortalVorhanden reports whether the database knows the EDA-Portal-Abruf
+// (table eda_portal_zugang). The table comes from a separate contribution; without it
+// the EDA-Portal switch is not offered at all.
+func (r *EEGRepository) EDAPortalVorhanden(ctx context.Context) (bool, error) {
 	var vorhanden bool
 	if err := r.db.QueryRow(ctx, `SELECT to_regclass('eda_portal_zugang') IS NOT NULL`).Scan(&vorhanden); err != nil {
 		return false, fmt.Errorf("check eda_portal_zugang: %w", err)
 	}
-	if !vorhanden {
-		return false, nil
-	}
+	return vorhanden, nil
+}
+
+// EDAPortalZugangAktiv reports whether the EEG has an active EDA-Portal access
+// (eda_portal_zugang.aktiv). Call only after EDAPortalVorhanden returned true.
+func (r *EEGRepository) EDAPortalZugangAktiv(ctx context.Context, eegID uuid.UUID) (bool, error) {
 	var aktiv bool
 	err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM eda_portal_zugang WHERE eeg_id = $1 AND aktiv)`, eegID).Scan(&aktiv)
 	if err != nil {

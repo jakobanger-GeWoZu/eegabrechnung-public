@@ -46,7 +46,7 @@ export default function FunktionenSchalter({ eegId, start }: { eegId: string; st
         <div key={g} className="bg-white rounded-xl border border-slate-200 p-6">
           <h2 className="text-base font-semibold text-slate-900 mb-2">{g}</h2>
           <div className="divide-y divide-slate-100">
-            {/* Schalter, die der Server nicht liefert (z. B. EDA-Portal ohne EDA_PORTAL_ENABLED), fehlen. */}
+            {/* Schalter, die der Server nicht liefert (z. B. EDA-Portal, wenn der Abruf nicht installiert ist), fehlen. */}
             {FUNKTIONEN.filter((f) => f.gruppe === g && stand.some((x) => x.key === f.key)).map((f) => (
               <Zeile
                 key={f.key}
