@@ -1,6 +1,6 @@
 import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
-import { getEEG, getStats, listMembers, listEDAProcesses, listBillingRuns, countSepaReturns, listGapAlerts, type EEGStats } from "@/lib/api";
+import { getEEG, getStats, listMembers, listEDAProcesses, listBillingRuns, countSepaReturns, listGapAlerts, getNetzentgelteOffen, type EEGStats } from "@/lib/api";
 import { isOverdueProcess, isUrgentProcess } from "@/lib/eda-process-state";
 import Link from "next/link";
 import { eegDisplayName } from "@/lib/eeg-display-name";
@@ -69,7 +69,7 @@ export default async function EEGOverviewPage({ params }: Props) {
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth(); // 0-indexed
 
-  const [eegResult, statsResult, membersResult, edaProcessesResult, billingRunsResult, sepaReturnsResult, gapAlertsResult] =
+  const [eegResult, statsResult, membersResult, edaProcessesResult, billingRunsResult, sepaReturnsResult, gapAlertsResult, netzResult] =
     await Promise.allSettled([
       getEEG(session.accessToken!, eegId),
       getStats(session.accessToken!, eegId),
@@ -78,6 +78,7 @@ export default async function EEGOverviewPage({ params }: Props) {
       listBillingRuns(session.accessToken!, eegId),
       countSepaReturns(session.accessToken!, eegId),
       listGapAlerts(session.accessToken!, eegId),
+      getNetzentgelteOffen(session.accessToken!, eegId),
     ]);
 
   if (eegResult.status === "fulfilled") {
@@ -92,6 +93,7 @@ export default async function EEGOverviewPage({ params }: Props) {
   const billingRuns = billingRunsResult.status === "fulfilled" ? billingRunsResult.value : [];
   const sepaReturnCount = sepaReturnsResult.status === "fulfilled" ? sepaReturnsResult.value : 0;
   const gapAlerts = gapAlertsResult.status === "fulfilled" ? gapAlertsResult.value : [];
+  const netzOffen = netzResult.status === "fulfilled" ? netzResult.value : null;
 
   if (error && !eeg) {
     return (
@@ -188,6 +190,26 @@ export default async function EEGOverviewPage({ params }: Props) {
         description="Es gibt Rechnungen mit SEPA-Rücklastschriften, die noch bearbeitet werden müssen."
         linkHref={`/eegs/${eegId}/billing`}
         linkLabel="Zur Abrechnung"
+      />
+    );
+  }
+
+  // Nur bei etwas zu tun: neue kundgemachte Netzentgelte oder Netzbetreiber ohne Netzbereich.
+  // Entwürfe erscheinen nur als Hinweis in Einstellungen › Kostenvergleich.
+  if (netzOffen && (netzOffen.offen > 0 || netzOffen.unbekannt > 0)) {
+    const ab = netzOffen.gueltig_ab ? new Date(netzOffen.gueltig_ab + "T12:00:00").toLocaleDateString("de-AT", { day: "2-digit", month: "2-digit", year: "numeric" }) : "";
+    const unb = netzOffen.unbekannt === 1 ? "Ein Netzbetreiber ist" : `${netzOffen.unbekannt} Netzbetreiber sind`;
+    alerts.push(
+      <AlertCard
+        key="netzentgelte"
+        color="yellow"
+        title={netzOffen.offen > 0 ? `Neue Netzentgelte${ab ? ` ab ${ab}` : ""}` : "Netzbetreiber ohne Netzbereich"}
+        description={(netzOffen.offen > 0
+          ? "Bitte prüfen und übernehmen. Ohne übernommene Werte rechnet der Kostenvergleich ab diesem Tag nicht."
+          : "")
+          + (netzOffen.unbekannt > 0 ? `${netzOffen.offen > 0 ? " " : ""}${unb} noch keinem Netzbereich zugeordnet.` : "")}
+        linkHref={`/eegs/${eegId}/settings/kostenvergleich?reiter=netz`}
+        linkLabel="Netzentgelte prüfen"
       />
     );
   }

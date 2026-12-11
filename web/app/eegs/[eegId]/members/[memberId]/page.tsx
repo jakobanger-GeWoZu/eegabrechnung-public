@@ -1,12 +1,13 @@
 import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
-import { getEEG, getMember, getTariff, listInvoices, listMemberTariffs, getMemberSepaMandateHistory, listExtraMeters } from "@/lib/api";
+import { getEEG, getMember, getTariff, listInvoices, listMemberTariffs, getMemberSepaMandateHistory, listExtraMeters, kostenvergleichVerfuegbar } from "@/lib/api";
 import { formatIBAN } from "@/lib/validation";
 import { formatAddress } from "@/lib/address";
 import Link from "next/link";
 import { MeterPointStatusBadge } from "@/components/meter-point-status-badge";
 import AustrittDialog from "./AustrittDialog";
 import DeleteMeterPointButton from "./DeleteMeterPointButton";
+import KostenvergleichKarte from "./KostenvergleichKarte";
 
 interface Props {
   params: Promise<{ eegId: string; memberId: string }>;
@@ -113,6 +114,9 @@ export default async function MemberDetailPage({ params }: Props) {
   } catch {
     // non-fatal
   }
+
+  // Kostenvergleich mit und ohne EEG (nur mit KOSTENVERGLEICH_ENABLED=true an der API)
+  const kostenvergleichAn = await kostenvergleichVerfuegbar(session.accessToken!, eegId);
 
   // Zusatzzähler (manually-read submeters) for this member — feature is off by default
   let extraMeters: Awaited<ReturnType<typeof listExtraMeters>> = [];
@@ -516,6 +520,9 @@ export default async function MemberDetailPage({ params }: Props) {
           </div>
         )}
       </div>
+
+      {/* Kostenvergleich mit und ohne EEG */}
+      {kostenvergleichAn && <KostenvergleichKarte eegId={eegId} memberId={memberId} />}
 
       {/* Invoices */}
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">

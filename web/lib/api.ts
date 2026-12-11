@@ -806,6 +806,33 @@ export async function listGapAlerts(token: string, eegId: string): Promise<Meter
   return apiFetch<MeterPointGap[]>(`/eegs/${eegId}/gap-alerts`, token);
 }
 
+// Kostenvergleich mit und ohne EEG: nur mit KOSTENVERGLEICH_ENABLED=true an der API.
+// Ohne den Schalter gibt es die Routen nicht (404); die Oberfläche blendet dann alles aus.
+export async function kostenvergleichVerfuegbar(token: string, eegId: string): Promise<boolean> {
+  try {
+    await apiFetch<unknown>(`/eegs/${eegId}/kostenvergleich/einstellungen`, token, { cache: "no-store" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Neue Netzentgelte aus der Datenquelle, die die EEG noch nicht übernommen oder verschoben hat
+// (Kostenvergleich, handler/kostenvergleich_netzentgelte.go).
+export async function getNetzentgelteOffen(token: string, eegId: string): Promise<{ offen: number; gueltig_ab?: string; entwurf: boolean; unbekannt: number }> {
+  const d = await apiFetch<{
+    offen_anzahl: number;
+    bereiche?: { pakete: { zustand: string; gueltig_ab: string; status: string }[] }[];
+    unbekannte_netzbetreiber?: unknown[];
+  }>(`/eegs/${eegId}/kostenvergleich/netzentgelte`, token);
+  const offen = (d.bereiche || []).flatMap((b) => b.pakete || []).filter((p) => p.zustand === "offen")
+    .sort((a, b) => a.gueltig_ab.localeCompare(b.gueltig_ab));
+  return {
+    offen: d.offen_anzahl, gueltig_ab: offen[0]?.gueltig_ab, entwurf: false,
+    unbekannt: (d.unbekannte_netzbetreiber || []).length,
+  };
+}
+
 export interface EEGMeterParticipation {
   id: string;
   eeg_id: string;
