@@ -37,11 +37,13 @@ Hat ein Bereich nur noch einen sichtbaren Reiter, wird die Reiterleiste nicht an
 
 Jede Funktion, die nicht jede Gemeinschaft braucht, bekommt einen Schalter unter **Einstellungen › Gemeinschaft › Funktionen**.
 
-- **Standard für neue EEGs: aus**, außer die Funktion gehört zum Kern (Mitglieder, Daten, Abrechnung, Tarifpläne).
+- **Standard für neue EEGs: aus.** Ausnahmen sind Funktionen, die fast jede Gemeinschaft braucht; derzeit Beitritte und Aussendungen (Standard an). Was zum Kern gehört (Mitglieder, Daten, Abrechnung, Tarifpläne), hat gar keinen Schalter.
+- **Ändern dürfen nur Admins** (wie die übrigen Einstellungen mit Wirkung auf Mitglieder); normale Benutzer sehen die Schalter nur lesend.
 - Der Schalter steht in der Gruppe, zu der die Funktion in der Seitenleiste gehört (Mitglieder, Energie, Abrechnung, Kommunikation), mit einem Satz, was sie tut.
-- **Ausgeschaltet heißt nur ausgeblendet:** Menüpunkt, Reiter, Einstellungs-Eintrag, Hinweise unter „Zu tun“ und Elemente auf Detailseiten verschwinden. Daten bleiben, die API bleibt, die Abrechnung ändert sich nicht.
+- **Ausgeschaltet heißt in der Regel nur ausgeblendet:** Menüpunkt, Reiter, Einstellungs-Eintrag, Hinweise unter „Zu tun“ und Elemente auf Detailseiten verschwinden. Daten bleiben, die API bleibt. **Ausnahmen**, weil sie bestehende Schalter des Kerns verwenden: „Werbeprämien“ (`referral_enabled`: Portal-Reiter weg, Empfehlungscodes beim Beitritt werden ignoriert, keine neuen Prämien; vergebene Prämien werden weiter verrechnet) und „Zusatzzähler“ (`extra_meters_enabled`: Zusatzzähler werden in neuen Rechnungen nicht mehr berechnet). Die Beschreibung jedes Schalters sagt, was er bewirkt.
+- „Beitritte“ ausschalten blendet nur die Liste aus; das öffentliche Beitrittsformular bleibt über seinen Link erreichbar und nimmt weiter Anträge an.
 - Wer eine ausgeblendete Seite direkt aufruft, sieht einen Hinweis „ausgeschaltet“ mit Link zum Einschalten, keine Fehlerseite.
-- **Ausschalten nur erlauben, wenn im Hintergrund nichts weiterläuft**, das man dann nicht mehr sieht. Beispiel: „EDA“ lässt sich nur ausschalten, solange keine EDA-Zugangsdaten gespeichert sind und die EEG nicht über PONTON sendet, „EDA-Portal (inoffiziell)“ (falls installiert) nur, solange der Portal-Zugang nicht aktiv ist. Ist das nicht erfüllt, ist der Schalter gesperrt und sagt, warum.
+- **Ausschalten nur erlauben, wenn im Hintergrund nichts weiterläuft**, das man dann nicht mehr sieht. „EDA“ lässt sich nur ausschalten, solange keine EDA-Zugangsdaten gespeichert sind, die EEG nicht über PONTON sendet und kein EDA-Prozess mehr läuft (pending, sent, first_confirmed). „Beitritte“ nur, solange kein Antrag in Bearbeitung ist (pending, admin_created, approved, eda_sent). „EDA-Portal (inoffiziell)“ (falls installiert) nur, solange der Portal-Zugang nicht aktiv ist. Ist das nicht erfüllt, gilt die Funktion als eingeschaltet, der Schalter ist gesperrt und sagt, warum; die API antwortet auf das Ausschalten mit 409. Nicht abgedeckt: Steht der EDA-Dienst des Servers insgesamt auf `EDA_TRANSPORT=PONTON`, laufen alle EEGs über den Messenger, auch solche mit ausgeschaltetem Schalter (die Beschreibung des Schalters sagt das).
 - Funktionen ohne Bedeutung für eine einzelne EEG (z. B. App-Schnittstelle) bleiben Server-Schalter (Umgebungsvariable) und erscheinen dann nicht unter „Funktionen“.
 - Ein Bereich verschwindet nur dann ganz aus der Seitenleiste, wenn alle seine Reiter ausgeblendet sind oder der Bereich selbst eine Funktion ist (z. B. EDA, Buchhaltung).
 
@@ -53,7 +55,7 @@ Beim Klick auf „Einstellungen“ zeigt die Seitenleiste nur die Einstellungen,
 |---|---|---|
 | Gemeinschaft | Allgemein, Funktionen | selten |
 | Abrechnung | Rechnungen, Rechnungsdesign, SEPA, Auto-Abrechnung, Lücken-Alarm | selten |
-| Kommunikation | Rechnungs-E-Mail, Onboarding, Dokumente, Mitgliederportal | selten |
+| Kommunikation | Rechnungs-E-Mail, Beitritte, Dokumente, Mitgliederportal | selten |
 | **Zusatzfunktionen** | je eingeschaltete Funktion ein Eintrag (EDA, Buchhaltung (E/A), Now-Cast, …) | **ja, hier kommt Neues hin** |
 | System | System, Diagrammfarben, Messwerte-Debug | selten |
 
@@ -81,13 +83,14 @@ Regeln:
 ## 7. Technische Umsetzung
 
 - **Zentrale Liste:** `web/lib/navigation.ts` beschreibt alle Bereiche (Schlüssel, Bezeichnung, Gruppe, Symbol, Reiter, zugehöriger Schalter), die Einstellungs-Einträge und die Schalter der Seite „Funktionen“. Daraus entstehen die Seitenleiste (`web/components/nav.tsx`), die Reiterleisten (`web/components/bereich-rahmen.tsx`, einmal im EEG-Layout eingebunden) und die Seite Einstellungen › Funktionen. Eine neue Seite wird **nur dort** eingetragen. Tests: `node --experimental-strip-types --test web/lib/navigation.test.mjs` (auch in der CI); sie prüfen unter anderem, dass jede Seite unter `app/eegs/[eegId]` und `app/admin` sowie jeder Reiter der Einstellungsseite eingeordnet ist.
-- **Schalter je EEG:** Tabelle `eeg_funktionen` (Migration `20261211094853`), `GET/PUT /api/v1/eegs/{eegID}/funktionen` (`api/internal/handler/funktionen.go`, Liste `funktionenDefs`), nicht im großen EEG-Update. Fehlt eine Zeile, gilt der Standard aus `funktionenDefs` (bei neuen EEGs aus, außer Beitritte und Aussendungen); die Migration hat für bestehende EEGs alles eingeschaltet. Werbeprämien und Zusatzzähler nutzen ihre bestehenden Spalten `referral_enabled` und `extra_meters_enabled`.
+- **Schalter je EEG:** Tabelle `eeg_funktionen` (Migration `20261211094853`), `GET/PUT /api/v1/eegs/{eegID}/funktionen` (`api/internal/handler/funktionen.go`, Liste `funktionenDefs`), nicht im großen EEG-Update. Fehlt eine Zeile, gilt der Standard aus `funktionenDefs` (bei neuen EEGs aus, außer Beitritte und Aussendungen); die Migration hat für bestehende EEGs alles eingeschaltet, `scripts/reset-demo.sql` schaltet für die Demo-EEG alles ein. `PUT` nur für Admins (sonst 403), `GET` liefert `darf_aendern`. Werbeprämien und Zusatzzähler nutzen ihre bestehenden Spalten `referral_enabled` und `extra_meters_enabled`.
 - **Neue optionale Funktion:** Schlüssel in `funktionenDefs` (Go) und in `FunktionKey`/`FUNKTIONEN` (TypeScript) ergänzen, Reiter oder Bereich in `navigation.ts` mit `funktion` verknüpfen. Soll sie bei bestehenden EEGs eingeschaltet sein, trägt eine eigene Migration die Zeilen nach.
 - **Ausgeblendete Seiten:** `bereich-rahmen.tsx` zeigt bei Direktaufruf den Hinweis „ausgeschaltet“ mit Link zum Einschalten, statt der Seite. Die Seiten selbst brauchen dafür nichts.
 - **Elemente auf Detailseiten:** Die Seite fragt den Stand selbst ab (`standAus(await ladeFunktionen(token, eegId))` aus `lib/funktionen.ts`) und blendet ihre Abschnitte aus, z. B. die EDA-Abschnitte auf den Zählpunkt-Seiten.
 - **Zahlen im Menü:** Etwas, das wartet, darf als kleine Zahl neben Menüpunkt und Reiter stehen (`ZahlMarke`, Beispiel wartende Beitritte in `lib/offene-beitritte.tsx`), nur solange die Funktion eingeschaltet ist.
-- Ausblenden ist nur Darstellung: Die API prüft die Schalter nicht (außer EDA-Ausschalten mit gespeicherten Zugangsdaten oder Übertragungsweg PONTON bzw. aktivem Portal-Zugang → 409).
-- **Wege zu den Energiedaten** stehen unter Funktionen › Energie getrennt: Excel-Import und Stammdaten immer an (kein Schalter, Hinweis aus `FESTE_FUNKTIONEN`), „EDA“ (edanet-Postfach oder PONTON, der Übertragungsweg wird unter Einstellungen › EDA gewählt) ein Schalter. Der Schalter „EDA-Portal (inoffiziell)“ gehört zu einem eigenen Beitrag: Die API liefert ihn nur, wenn dessen Tabelle `eda_portal_zugang` existiert und `EDA_PORTAL_ENABLED=true` gesetzt ist; sonst fehlt er überall (auch der Einstellungs-Eintrag „EDA-Portal“).
+- Ausblenden ist nur Darstellung: Die API prüft die eigenen Schalter nicht (Sperren beim Ausschalten → 409, siehe Abschnitt 3). Werbeprämien und Zusatzzähler wirken über ihre Spalten wie bisher.
+- Das große Einstellungsformular schickt `extra_meters_enabled` nicht mehr mit; `PUT /eegs/{eegID}` lässt den Wert unverändert, wenn das Feld fehlt.
+- **Wege zu den Energiedaten** stehen unter Funktionen › Energie getrennt: Excel-Import und Stammdaten immer an (kein Schalter, Hinweis aus `FESTE_FUNKTIONEN`), „EDA“ (edanet-Postfach oder PONTON, der Übertragungsweg wird unter Einstellungen › EDA gewählt) ein Schalter. Der Schalter „EDA-Portal (inoffiziell)“ gehört zu einem eigenen Beitrag: Die API liefert ihn nur, wenn dessen Tabelle `eda_portal_zugang` existiert und `EDA_PORTAL_ENABLED=true` gesetzt ist; sonst fehlt er überall (auch der Einstellungs-Eintrag „EDA-Portal“). Alle `eda_portal`-Bezüge in diesem Zweig sind Vorbereitung für diesen Beitrag und im Kern unsichtbar.
 
 ## 8. Checkliste für jeden Pull Request mit neuer Seite oder Funktion
 

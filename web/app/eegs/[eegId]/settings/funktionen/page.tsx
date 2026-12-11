@@ -38,13 +38,14 @@ export default async function FunktionenPage({ params }: Props) {
       <div className="mb-6 max-w-2xl">
         <h1 className="text-2xl font-bold text-slate-900">Funktionen</h1>
         <p className="text-slate-500 mt-1">
-          Hier legen Sie fest, welche Bereiche diese Gemeinschaft im Menü sieht. Ausschalten blendet nur aus:
-          gespeicherte Daten bleiben erhalten und die Abrechnung ändert sich nicht.
+          Hier legen Sie fest, welche Bereiche diese Gemeinschaft im Menü sieht. Gespeicherte Daten bleiben beim
+          Ausschalten immer erhalten. Die meisten Schalter blenden nur aus; Werbeprämien und Zusatzzähler wirken
+          auch auf Beitritte bzw. Abrechnung (siehe jeweilige Beschreibung).
         </p>
       </div>
 
       {antwort ? (
-        <FunktionenSchalter eegId={eegId} start={antwort.funktionen} />
+        <FunktionenSchalter eegId={eegId} start={antwort.funktionen} darfAendern={antwort.darf_aendern === true} />
       ) : (
         <div className="max-w-2xl p-4 rounded-lg bg-red-50 border border-red-200 text-sm text-red-800">
           Die Schalter konnten nicht geladen werden. Bitte die Seite neu laden.

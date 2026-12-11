@@ -12,9 +12,12 @@ export interface FunktionStatus {
 export interface FunktionenAntwort {
   funktionen: FunktionStatus[];
   nowcast_verfuegbar: boolean;
+  /** Nur Admins dürfen Schalter ändern. Fehlt bei älterer API. */
+  darf_aendern?: boolean;
 }
 
-/** Schalter, die es nur gibt, wenn die API sie liefert (eigener Beitrag, nicht immer installiert). */
+/** Schalter, die es nur gibt, wenn die API sie liefert. eda_portal: Vorbereitung für den separaten
+ *  Beitrag „EDA-Portal-Abruf“, im Kern nie geliefert und damit unsichtbar. */
 const NUR_VOM_SERVER: FunktionKey[] = ["eda_portal"];
 
 /** Ohne Antwort (API alt oder nicht erreichbar) wird nichts ausgeblendet, außer Funktionen,

@@ -30,23 +30,24 @@ export interface Funktion {
 
 /** Reihenfolge und Texte der Seite Einstellungen › Funktionen. */
 export const FUNKTIONEN: Funktion[] = [
-  { key: "beitritte", label: "Beitritte (Onboarding)", gruppe: "Mitglieder",
-    beschreibung: "Online-Beitrittsformular und Liste der Beitrittsanträge (Reiter Mitglieder › Beitritte)." },
+  { key: "beitritte", label: "Beitritte", gruppe: "Mitglieder",
+    beschreibung: "Liste der Beitrittsanträge (Reiter Mitglieder › Beitritte) mit der Zahl wartender Anträge. Ausschalten blendet nur aus: Das öffentliche Beitrittsformular bleibt über seinen Link erreichbar und nimmt weiter Anträge an. Lässt sich erst ausschalten, wenn kein Antrag mehr in Bearbeitung ist." },
   { key: "mehrfachteilnahme", label: "Mehrfachteilnahme", gruppe: "Mitglieder",
     beschreibung: "Zählpunkte, die gleichzeitig an mehreren Gemeinschaften teilnehmen (Reiter Mitglieder › Mehrfachteilnahme)." },
   { key: "werbepraemien", label: "Werbeprämien", gruppe: "Mitglieder",
-    beschreibung: "Mitglieder werben Mitglieder: Empfehlungscodes im Portal und Prämien auf der Rechnung (Reiter Mitglieder › Werbeprämien)." },
+    beschreibung: "Mitglieder werben Mitglieder: Empfehlungscodes im Portal und Prämien auf der Rechnung (Reiter Mitglieder › Werbeprämien). Wirkt nicht nur auf das Menü: Ausgeschaltet verschwindet der Reiter im Mitgliederportal, Empfehlungscodes beim Beitritt werden ignoriert und es entstehen keine neuen Prämien; bereits vergebene Prämien werden weiter verrechnet." },
   { key: "zusatzzaehler", label: "Zusatzzähler", gruppe: "Mitglieder",
-    beschreibung: "Manuell abgelesene Nebenzähler (z. B. Wärmepumpe) je Mitglied, als eigene Zeile auf der Rechnung." },
+    beschreibung: "Manuell abgelesene Nebenzähler (z. B. Wärmepumpe) je Mitglied, als eigene Zeile auf der Rechnung. Wirkt auf die Abrechnung: Ausgeschaltet werden Zusatzzähler in neuen Rechnungen nicht mehr berechnet; erfasste Zähler und Ablesungen bleiben gespeichert." },
   { key: "eda", label: "EDA (Datenaustausch mit dem Netzbetreiber)", gruppe: "Energie",
-    beschreibung: "Offizieller Datenaustausch mit dem Netzbetreiber über das edanet-Postfach oder den PONTON X/P Messenger: An- und Abmeldung, Teilnahmefaktor, Messdaten (Menüpunkt EDA, Einstellungen › EDA)." },
-  // Nur sichtbar, wenn die API den Schalter liefert (EDA-Portal-Abruf installiert und eingeschaltet).
+    beschreibung: "Offizieller Datenaustausch mit dem Netzbetreiber über das edanet-Postfach oder den PONTON X/P Messenger: An- und Abmeldung, Teilnahmefaktor, Messdaten (Menüpunkt EDA, Einstellungen › EDA). Lässt sich nur ausschalten, solange keine EDA-Zugangsdaten gespeichert sind, die Gemeinschaft nicht über PONTON sendet und kein EDA-Vorgang mehr läuft. Hinweis: Ist der EDA-Dienst des Servers insgesamt auf PONTON gestellt (EDA_TRANSPORT=PONTON), laufen alle Gemeinschaften über den Messenger, auch wenn dieser Schalter aus ist." },
+  // Vorbereitung für den separaten Beitrag „EDA-Portal-Abruf“: nur sichtbar, wenn die API den
+  // Schalter liefert (Abruf installiert und EDA_PORTAL_ENABLED=true). Im Kern nie sichtbar.
   { key: "eda_portal", label: "EDA-Portal (inoffiziell)", gruppe: "Energie",
     beschreibung: "Energiedaten mit den Zugangsdaten der Gemeinschaft direkt aus dem EDA-Portal abholen, ohne Excel-Download (Karte unter Daten importieren, Einstellungen › EDA-Portal). Nutzt eine nicht offiziell dokumentierte Schnittstelle des Portals." },
   { key: "buchhaltung", label: "Buchhaltung", gruppe: "Abrechnung",
-    beschreibung: "Buchhaltungsexport (DATEV/XLSX) und Einnahmen-Ausgaben-Rechnung mit UVA (Menüpunkt Buchhaltung)." },
+    beschreibung: "Buchhaltungsexport (DATEV/XLSX) und Einnahmen-Ausgaben-Rechnung mit UVA (Menüpunkt Buchhaltung). Ausschalten blendet nur aus." },
   { key: "aussendungen", label: "Aussendungen", gruppe: "Kommunikation",
-    beschreibung: "E-Mails an ausgewählte oder alle Mitglieder schreiben (Reiter E-Mails › Aussendungen)." },
+    beschreibung: "E-Mails an ausgewählte oder alle Mitglieder schreiben (Reiter E-Mails › Aussendungen). Ausschalten blendet nur aus; Mails, die gerade in der Warteschlange stehen, werden noch versendet." },
 ];
 
 /** Hinweise ohne Schalter auf der Seite Funktionen, je Gruppe unter den Schaltern. */
@@ -178,12 +179,13 @@ export const EINSTELLUNGEN: EinstellungGruppe[] = [
   ] },
   { label: "Kommunikation", eintraege: [
     { label: "Rechnungs-E-Mail", pfad: "settings", tab: "email" },
-    { label: "Onboarding", pfad: "settings", tab: "onboarding" },
+    { label: "Beitritte", pfad: "settings", tab: "onboarding" },
     { label: "Dokumente", pfad: "documents" },
     { label: "Mitgliederportal", pfad: "settings", tab: "portal" },
   ] },
   { label: "Zusatzfunktionen", eintraege: [
     { label: "EDA", pfad: "settings", tab: "eda", funktion: "eda" },
+    // Vorbereitung für den separaten Beitrag „EDA-Portal-Abruf“ (?tab=eda-portal gibt es erst mit ihm).
     { label: "EDA-Portal", pfad: "settings", tab: "eda-portal", funktion: "eda_portal" },
     { label: "Buchhaltung (E/A)", pfad: "ea/settings", funktion: "buchhaltung" },
     { label: "Now-Cast", pfad: "settings", tab: "nowcast", nurNowcast: true },

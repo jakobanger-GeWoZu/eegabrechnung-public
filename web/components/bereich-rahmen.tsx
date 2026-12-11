@@ -8,7 +8,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import clsx from "clsx";
 import {
-  ausgeschalteteFunktion, eegHref, eegRestpfad, findeOrt, funktionLabel,
+  ausgeschalteteFunktion, eegHref, eegRestpfad, findeOrt, FUNKTIONEN, funktionLabel,
   sichtbareReiter, type FunktionenStand,
 } from "@/lib/navigation";
 import { useOffeneBeitritte, ZahlMarke } from "@/lib/offene-beitritte";
@@ -65,9 +65,9 @@ export default function BereichRahmen({
         <div className="max-w-xl p-6 bg-white rounded-xl border border-slate-200">
           <h1 className="text-lg font-semibold text-slate-900">„{funktionLabel(aus)}“ ist ausgeschaltet</h1>
           <p className="text-sm text-slate-600 mt-2">
-            Diese Funktion ist für diese Gemeinschaft ausgeblendet. Gespeicherte Daten bleiben erhalten,
-            die Abrechnung ändert sich nicht.
+            Diese Funktion ist für diese Gemeinschaft ausgeschaltet. Gespeicherte Daten bleiben erhalten.
           </p>
+          <p className="text-sm text-slate-500 mt-2">{FUNKTIONEN.find((f) => f.key === aus)?.beschreibung}</p>
           <Link
             href={eegHref(ort.eegId, "settings/funktionen")}
             className="inline-block mt-4 px-4 py-2 bg-blue-700 text-white text-sm font-medium rounded-lg hover:bg-blue-800"

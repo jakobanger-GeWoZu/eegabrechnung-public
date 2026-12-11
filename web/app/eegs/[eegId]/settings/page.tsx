@@ -31,7 +31,7 @@ const TABS = [
   { key: "email", label: "Rechnungs-E-Mail" },
   { key: "sepa", label: "SEPA" },
   { key: "eda", label: "EDA" },
-  { key: "onboarding", label: "Onboarding" },
+  { key: "onboarding", label: "Beitritte" },
   { key: "abrechnung", label: "Auto-Abrechnung" },
   { key: "luecken", label: "Lücken-Alarm" },
   { key: "portal", label: "Mitgliederportal" },
