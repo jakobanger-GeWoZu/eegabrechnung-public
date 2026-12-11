@@ -81,3 +81,18 @@ func TestIstFunktion(t *testing.T) {
 		t.Error("istFunktion kennt nur die Liste")
 	}
 }
+
+func TestBerechneFunktionenOffeneVorgaengeSperren(t *testing.T) {
+	got := berechneFunktionen(map[string]bool{"eda": false, "beitritte": false}, funktionsLage{EDAOffen: true, BeitritteOffen: true})
+	for _, k := range []string{"eda", "beitritte"} {
+		if f := funktionAus(t, got, k); !f.Aktiv || !f.Gesperrt || f.Grund == "" {
+			t.Errorf("%s mit offenen Vorgängen: %+v, want aktiv+gesperrt mit Grund", k, f)
+		}
+	}
+	if g := sperrGrund("eda", funktionsLage{EDAZugang: true, EDAOffen: true}); g != edaGesperrtGrund {
+		t.Errorf("Zugangsdaten gehen als Grund vor: %q", g)
+	}
+	if g := sperrGrund("buchhaltung", funktionsLage{EDAOffen: true, BeitritteOffen: true}); g != "" {
+		t.Errorf("buchhaltung hat keine Sperre: %q", g)
+	}
+}

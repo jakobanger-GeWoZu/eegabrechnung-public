@@ -59,9 +59,36 @@ func (r *EEGRepository) FunktionsSpalten(ctx context.Context, eegID uuid.UUID) (
 	return werbepraemien, zusatzzaehler, edaZugang, nil
 }
 
+// OffeneBeitritte reports whether the EEG has onboarding requests that are still in
+// progress: waiting for the member (admin_created), for the administration (pending,
+// approved) or for the Netzbetreiber (eda_sent). Final states (converted, active,
+// rejected, eda_rejected) do not count.
+func (r *EEGRepository) OffeneBeitritte(ctx context.Context, eegID uuid.UUID) (bool, error) {
+	var offen bool
+	err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM onboarding_requests WHERE eeg_id = $1
+		AND status IN ('pending', 'admin_created', 'approved', 'eda_sent'))`, eegID).Scan(&offen)
+	if err != nil {
+		return false, fmt.Errorf("check offene beitritte: %w", err)
+	}
+	return offen, nil
+}
+
+// OffeneEDAProzesse reports whether the EEG has EDA processes that are not finished yet
+// (pending, sent, first_confirmed): the worker still sends or waits for answers.
+func (r *EEGRepository) OffeneEDAProzesse(ctx context.Context, eegID uuid.UUID) (bool, error) {
+	var offen bool
+	err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM eda_processes WHERE eeg_id = $1
+		AND status IN ('pending', 'sent', 'first_confirmed'))`, eegID).Scan(&offen)
+	if err != nil {
+		return false, fmt.Errorf("check offene eda-prozesse: %w", err)
+	}
+	return offen, nil
+}
+
 // EDAPortalVorhanden reports whether the database knows the EDA-Portal-Abruf
-// (table eda_portal_zugang). The table comes from a separate contribution; without it
-// the EDA-Portal switch is not offered at all.
+// (table eda_portal_zugang). Vorbereitung für den separaten Beitrag „EDA-Portal-Abruf“:
+// Die Tabelle kommt nur mit diesem Beitrag; im Kern fehlt sie, und der Schalter
+// „EDA-Portal“ wird nirgends angeboten.
 func (r *EEGRepository) EDAPortalVorhanden(ctx context.Context) (bool, error) {
 	var vorhanden bool
 	if err := r.db.QueryRow(ctx, `SELECT to_regclass('eda_portal_zugang') IS NOT NULL`).Scan(&vorhanden); err != nil {
