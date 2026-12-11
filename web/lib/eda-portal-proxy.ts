@@ -25,3 +25,25 @@ export async function edaPortalProxy(request: Request, eegId: string, pfad: stri
     headers: { "Cache-Control": "no-store" },
   });
 }
+
+// Proxy für die EEG-unabhängigen Routen /api/v1/eda-portal… (Übernahme einer Gemeinschaft).
+export async function edaPortalGlobalProxy(request: Request, pfad: string, methode: string) {
+  const session = await auth();
+  if (!session?.accessToken) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const headers: Record<string, string> = { Authorization: `Bearer ${session.accessToken}` };
+  let body: string | undefined;
+  if (methode === "POST") {
+    body = await request.text();
+    if (body) headers["Content-Type"] = "application/json";
+  }
+  const res = await fetch(`${API}/api/v1/eda-portal${pfad}`, {
+    method: methode,
+    headers,
+    body: body || undefined,
+    cache: "no-store",
+  });
+  return NextResponse.json(await res.json().catch(() => ({ error: "invalid response" })), {
+    status: res.status,
+    headers: { "Cache-Control": "no-store" },
+  });
+}

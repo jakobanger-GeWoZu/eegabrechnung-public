@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
 import NetzbetreiberSelect from "@/components/netzbetreiber-select";
+import EdaPortalUebernahmeHinweis from "@/components/eda-portal-uebernahme-hinweis";
 
 const GEMEINSCHAFT_ID_RE = /^AT[A-Z0-9]{31}$/;
 type Typ = "EEG" | "GEA" | "BEG" | "P2P" | "EVA";
@@ -123,6 +124,7 @@ export default function NewEEGPage() {
       </div>
 
       <div className="max-w-2xl">
+        <EdaPortalUebernahmeHinweis />
         <div className="bg-white rounded-xl border border-slate-200 p-6">
           {error && (
             <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg text-red-700">

@@ -40,3 +40,13 @@ test("zaehlpunktKurz", () => {
   assert.equal(zaehlpunktKurz("AT0020000000000000000000020089835"), "…0000020089835");
   assert.equal(zaehlpunktKurz("AT1"), "AT1");
 });
+
+test("zaehleAuswahl zählt nur gewählte Mitglieder", async () => {
+  const { zaehleAuswahl } = await import("./eda-portal-uebernahme.ts");
+  const v = { mitglieder: [
+    { schluessel: "a", zaehlpunkte: [{}, {}] },
+    { schluessel: "b", zaehlpunkte: [{}] },
+  ] };
+  assert.deepEqual(zaehleAuswahl(v, { a: { uebernehmen: true }, b: { uebernehmen: false } }), { mitglieder: 1, zaehlpunkte: 2 });
+  assert.deepEqual(zaehleAuswahl(v, {}), { mitglieder: 2, zaehlpunkte: 3 });
+});
