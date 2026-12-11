@@ -136,6 +136,16 @@ export default function EdaPortalAbrufKarte({ eegId, onFertig }: { eegId: string
   onFertigRef.current = onFertig;
 
   const laden = useCallback(async () => {
+    // Schalter „EDA-Portal (inoffiziell)“ unter Einstellungen › Funktionen (Menüführung).
+    // Gibt es die Schalter nicht (Route fehlt) oder fehlt der Eintrag, bleibt die Karte sichtbar.
+    const f = await fetch(`/api/eegs/${eegId}/funktionen`, { cache: "no-store" }).catch(() => null);
+    if (f?.ok) {
+      const a: { funktionen?: { key: string; aktiv: boolean }[] } = await f.json().catch(() => ({}));
+      if (a.funktionen?.find((x) => x.key === "eda_portal")?.aktiv === false) {
+        setAus(true);
+        return;
+      }
+    }
     const res = await fetch(`/api/eegs/${eegId}/eda-portal`, { cache: "no-store" });
     if (res.status === 404) {
       setAus(true);
@@ -254,8 +264,8 @@ export default function EdaPortalAbrufKarte({ eegId, onFertig }: { eegId: string
         <p className="text-sm text-slate-600">
           {z.eingerichtet ? "Der Abruf ist für diese Gemeinschaft ausgeschaltet." : "Noch nicht eingerichtet."} Zugang
           eintragen und einschalten unter{" "}
-          <Link href={`/eegs/${eegId}/settings?tab=eda`} className="text-blue-700 hover:underline">
-            Einstellungen › EDA › EDA-Portal-Abruf
+          <Link href={`/eegs/${eegId}/settings?tab=eda-portal`} className="text-blue-700 hover:underline">
+            Einstellungen › EDA-Portal
           </Link>
           .
         </p>
