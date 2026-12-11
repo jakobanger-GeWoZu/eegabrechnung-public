@@ -198,13 +198,13 @@ export default async function OnboardingAdminPage({ params, searchParams }: Prop
           {eeg?.name || eegId}
         </Link>
         <span className="text-slate-300">/</span>
-        <span className="text-slate-900 font-medium">Onboarding</span>
+        <span className="text-slate-900 font-medium">Beitritte</span>
       </div>
 
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Onboarding</h1>
+          <h1 className="text-2xl font-bold text-slate-900">Beitritte</h1>
           <p className="text-slate-500 text-sm mt-0.5">
             Beitrittsanträge verwalten und neue Mitglieder aufnehmen
           </p>

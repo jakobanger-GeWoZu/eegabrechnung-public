@@ -7,6 +7,7 @@ import { ZaehlpunktInput } from "@/components/zaehlpunkt-input";
 import type { NetzbetreiberContext } from "@/lib/validation";
 import Link from "next/link";
 import { eegDisplayName } from "@/lib/eeg-display-name";
+import { ladeFunktionen, standAus } from "@/lib/funktionen";
 
 interface Props {
   params: Promise<{ eegId: string; memberId: string }>;
@@ -66,6 +67,8 @@ export default async function NewMeterPointPage({ params, searchParams }: Props)
   }
 
   const edaConfigured = !!(eeg.eda_marktpartner_id && eeg.eda_netzbetreiber_id);
+  // EDA ausgeschaltet (Einstellungen › Funktionen): Block "EDA-Anmeldung" ausblenden.
+  const edaAktiv = standAus(await ladeFunktionen(session.accessToken!, eegId)).eda !== false;
 
   // EDA Anmeldung: frühestens morgen, höchstens 30 Tage in der Zukunft
   const edaTomorrowStr = (() => {
@@ -299,6 +302,7 @@ export default async function NewMeterPointPage({ params, searchParams }: Props)
         </div>
 
         {/* EDA Anmeldung */}
+        {edaAktiv && (
         <div className={`rounded-xl border p-6 ${edaConfigured ? "bg-white border-slate-200" : "bg-slate-50 border-slate-200"}`}>
           <div className="flex items-start gap-3">
             <input
@@ -360,6 +364,7 @@ export default async function NewMeterPointPage({ params, searchParams }: Props)
             </div>
           )}
         </div>
+        )}
 
         <div className="flex gap-3">
           <button

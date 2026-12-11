@@ -370,6 +370,9 @@ func main() {
 		r.Get("/eegs/{eegID}/smtp-auth", eegHandler.GetSMTPAuth)
 		r.Put("/eegs/{eegID}/smtp-auth", eegHandler.PutSMTPAuth)
 		r.Post("/eegs/{eegID}/smtp-auth/test", eegHandler.TestSMTPAuth)
+		// Schalter für optionale Funktionen (Einstellungen › Funktionen, docs/navigation.md).
+		r.Get("/eegs/{eegID}/funktionen", eegHandler.GetFunktionen)
+		r.Put("/eegs/{eegID}/funktionen", eegHandler.PutFunktion)
 		r.Delete("/eegs/{eegID}", eegHandler.DeleteEEG)
 		r.Get("/eegs/{eegID}/members", eegHandler.ListMembers)
 

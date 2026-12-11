@@ -277,8 +277,9 @@ type eegRequest struct {
 	ReportChartColorGutschriften      string `json:"report_chart_color_gutschriften"`
 	ReportChartColorMemberEinspeisung string `json:"report_chart_color_member_einspeisung"`
 	ReportChartColorMemberBezug       string `json:"report_chart_color_member_bezug"`
-	// Zusatzzähler feature toggle — see domain.EEG for field meaning
-	ExtraMetersEnabled bool `json:"extra_meters_enabled"`
+	// Zusatzzähler feature toggle — see domain.EEG for field meaning; nil = keep the stored
+	// value (the settings form no longer sends it, the switch lives under Funktionen).
+	ExtraMetersEnabled *bool `json:"extra_meters_enabled"`
 	// Mindestbetrag je Rechnung (portal open-balance card); nil = keep the stored value
 	MinInvoiceAmountEur *float64 `json:"min_invoice_amount_eur"`
 }
@@ -910,7 +911,9 @@ func (h *EEGHandler) UpdateEEG(w http.ResponseWriter, r *http.Request) {
 	existing.PortalShowCommunityStats = req.PortalShowCommunityStats
 
 	// Zusatzzähler feature toggle
-	existing.ExtraMetersEnabled = req.ExtraMetersEnabled
+	if req.ExtraMetersEnabled != nil {
+		existing.ExtraMetersEnabled = *req.ExtraMetersEnabled
+	}
 
 	// Invoice design
 	if req.InvoiceDesign != "" {

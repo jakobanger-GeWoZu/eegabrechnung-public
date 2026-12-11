@@ -8,6 +8,8 @@ interface Props {
   meterPointId: string;
   meterId: string;           // Zählpunkt-String (AT0...) — needed for Widerruf
   anmeldungStatus?: string | null;
+  /** false = EDA in den Funktionen ausgeschaltet: ohne Widerruf löschen. */
+  eda?: boolean;
 }
 
 // Widerruf (CM_REV_SP) is required when the meter point is fully or partially confirmed.
@@ -15,7 +17,7 @@ function needsWiderruf(status?: string | null): boolean {
   return status === "confirmed" || status === "first_confirmed";
 }
 
-export default function DeleteMeterPointButton({ eegId, meterPointId, meterId, anmeldungStatus }: Props) {
+export default function DeleteMeterPointButton({ eegId, meterPointId, meterId, anmeldungStatus, eda = true }: Props) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -24,7 +26,7 @@ export default function DeleteMeterPointButton({ eegId, meterPointId, meterId, a
   const today = new Date().toISOString().slice(0, 10);
   const [abmeldedatum, setAbmeldedatum] = useState(today);
 
-  const withWiderruf = needsWiderruf(anmeldungStatus);
+  const withWiderruf = eda && needsWiderruf(anmeldungStatus);
 
   function handleOpen() {
     setError(null);

@@ -25,7 +25,7 @@ export default async function RootLayout({
           <div className="flex min-h-screen">
             {signedIn && session && <Nav session={session} />}
             <main
-              className={`flex-1 ${signedIn ? "sm:ml-64 ml-0 pt-14 sm:pt-0" : ""} flex flex-col`}
+              className={`flex-1 min-w-0 ${signedIn ? "sm:ml-64 ml-0 pt-14 sm:pt-0" : ""} flex flex-col`}
             >
               {children}
             </main>
