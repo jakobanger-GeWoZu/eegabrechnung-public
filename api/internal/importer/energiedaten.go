@@ -2,6 +2,7 @@ package importer
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -346,13 +347,16 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 			// This gives the actual EEG community share per 15-min interval.
 			// With a Teilnahmefaktor below 100 % (Mehrfachteilnahme) the Restüberschuss
 			// refers to the community's share only, so the basis is the factor-scaled
-			// generation (G.01T) when the file has that column and the cell is filled —
-			// same as the EDA path. At 100 % both columns are equal (no change).
+			// generation (G.01T) when the file has that column and the cell holds a number —
+			// same as the EDA path. An empty or unreadable cell (e.g. "-") falls back to
+			// G.01 as if the column were missing. At 100 % both columns are equal (no change).
 			if mc.residual >= 0 {
 				residual := getFloat(paddedRow, mc.residual)
 				basis := total
-				if mc.residualIsScaled && getString(paddedRow, mc.scaledTotal) != "" {
-					basis = getFloat(paddedRow, mc.scaledTotal)
+				if mc.residualIsScaled {
+					if scaled, ok := parseFloatCell(paddedRow, mc.scaledTotal); ok {
+						basis = scaled
+					}
 				}
 				community = basis - residual
 				if community < 0 {
@@ -418,9 +422,18 @@ func padRow(row []string) []string {
 	return row // excelize already returns nil for missing cells, but we return as-is
 }
 
+// getFloat returns the numeric value of a cell, or 0 if the column is absent, the cell is
+// empty or it cannot be read as a number.
 func getFloat(row []string, col int) float64 {
+	f, _ := parseFloatCell(row, col)
+	return f
+}
+
+// parseFloatCell reads a cell as a number. ok is false if the column is absent (-1) or out
+// of range, the cell is empty or its content is not a finite number (e.g. "-", "NaN").
+func parseFloatCell(row []string, col int) (float64, bool) {
 	if col < 0 || col >= len(row) {
-		return 0
+		return 0, false
 	}
 	v := strings.TrimSpace(row[col])
 	// Format B has "L1" quality suffix — ignore it (the paired "MM" column carries the
@@ -430,8 +443,11 @@ func getFloat(row []string, col int) float64 {
 	}
 	// Remove thousands separator commas (Format A: "1,234.567")
 	v = strings.ReplaceAll(v, ",", "")
-	f, _ := strconv.ParseFloat(v, 64)
-	return f
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	return f, true
 }
 
 // getString returns the trimmed string value of a quality ("MM") column, or "" if col is

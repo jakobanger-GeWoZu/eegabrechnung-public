@@ -109,6 +109,19 @@ func TestParseEnergieDaten_NoScaledValue_FallsBackToTotal(t *testing.T) {
 	}
 }
 
+// A G.01T cell that is filled but not a number (e.g. "-" for "no value") must not be read
+// as 0 — that would set the community share to 0 − Restüberschuss, clamped to 0. It falls
+// back to G.01 like an empty cell.
+func TestParseEnergieDaten_ScaledValueNotNumeric_FallsBackToTotal(t *testing.T) {
+	for _, cell := range []string{"-", "n/a"} {
+		total, community, _ := parseOneGenerationRow(t, writeGenerationColumns(t,
+			[]string{hdrTotalGen, hdrScaledGen, hdrRest}, []interface{}{10.0, cell, 2.0}))
+		if abs(total-10) > 1e-9 || abs(community-8) > 1e-9 {
+			t.Errorf("G.01T cell %q: wh_total/wh_community = %v/%v, want 10/8", cell, total, community)
+		}
+	}
+}
+
 // "Gemeinschaftsüberschuss" (fallback for exports without Restüberschuss) is the surplus of
 // the whole plant, not of the community's share — so it is still subtracted from G.01.
 func TestParseEnergieDaten_SurplusFallback_KeepsFullBasis(t *testing.T) {
