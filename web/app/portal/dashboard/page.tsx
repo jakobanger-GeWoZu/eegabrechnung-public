@@ -21,7 +21,7 @@ export default async function PortalDashboardPage() {
     redirect("/portal");
   }
 
-  const [meData, invoicesData, documentsData, meterPointsData, referralData, loadPeakSettings, extensionsData, appStatus] = await Promise.all([
+  const [meData, invoicesData, documentsData, meterPointsData, referralData, loadPeakSettings, extensionsData, appStatus, echtzeit] = await Promise.all([
     portalFetch("/api/v1/public/portal/me", sessionToken),
     portalFetch("/api/v1/public/portal/invoices", sessionToken),
     portalFetch("/api/v1/public/portal/documents", sessionToken),
@@ -30,6 +30,7 @@ export default async function PortalDashboardPage() {
     portalFetch("/api/v1/public/portal/load-peaks/settings", sessionToken),
     portalFetch("/api/v1/public/portal/extensions", sessionToken),
     portalFetch("/api/v1/public/portal/app", sessionToken),
+    portalFetch("/api/v1/public/portal/echtzeit", sessionToken),
   ]);
 
   if (!meData) {
@@ -51,6 +52,7 @@ export default async function PortalDashboardPage() {
       loadPeakInfoUrl={typeof loadPeakSettings?.info_url === "string" ? loadPeakSettings.info_url : ""}
       extensions={Array.isArray(extensionsData) ? extensionsData : []}
       appConnectEnabled={appStatus?.enabled === true}
+      echtzeitEnabled={echtzeit?.enabled === true}
     />
   );
 }
