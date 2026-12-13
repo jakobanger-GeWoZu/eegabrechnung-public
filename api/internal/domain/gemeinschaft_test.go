@@ -51,3 +51,33 @@ func TestValidShareTypeOverride(t *testing.T) {
 		t.Error("RC_L only for EEG, GC never an override")
 	}
 }
+
+func TestValidInitialShareType(t *testing.T) {
+	cases := []struct {
+		typ, shareType string
+		want           bool
+	}{
+		{GemeinschaftEEG, "RC_L", true},
+		{GemeinschaftEEG, "RC_R", true},
+		{GemeinschaftEEG, "", false}, // EEG muss beim Anlegen lokal oder regional sein
+		{GemeinschaftEEG, "GC", false},
+		{GemeinschaftEEG, "rc_l", false},
+		{GemeinschaftGEA, "", true},
+		{GemeinschaftGEA, "RC_L", false},
+		{GemeinschaftBEG, "", true},
+		{GemeinschaftBEG, "CC", false}, // folgt aus dem Typ, nicht wählbar
+		{GemeinschaftP2P, "", true},
+		{GemeinschaftEVA, "", true},
+	}
+	for _, c := range cases {
+		if got := ValidInitialShareType(c.typ, c.shareType); got != c.want {
+			t.Errorf("ValidInitialShareType(%q, %q) = %v, want %v", c.typ, c.shareType, got, c.want)
+		}
+	}
+	// Was beim Anlegen gespeichert wird, ergibt den gemeldeten ECType.
+	for st, want := range map[string]string{"RC_L": "RC_L", "RC_R": "RC_R"} {
+		if got := ShareTypeFor(GemeinschaftEEG, st); got != want {
+			t.Errorf("ShareTypeFor(EEG, %q) = %q, want %q", st, got, want)
+		}
+	}
+}

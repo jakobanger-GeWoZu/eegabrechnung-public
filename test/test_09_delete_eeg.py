@@ -91,6 +91,7 @@ def test_delete_eeg_removes_all_data(api: APIClient, api_url: str):
     eeg = api.create_eeg({
         "name": f"[AUTOTEST] Delete-Test {suffix}",
         "netzbetreiber": "Testnetz",
+        "eda_share_type": "RC_R",  # EEG muss beim Anlegen lokal/regional festlegen
         "gemeinschaft_id": _make_zp("E"),
         "energy_price": 0.10,
         "producer_price": 0.06,
@@ -143,6 +144,7 @@ def test_delete_eeg_not_in_list_after_deletion(api: APIClient):
     eeg = api.create_eeg({
         "name": f"[AUTOTEST] Disappear-Test {suffix}",
         "netzbetreiber": "Testnetz",
+        "eda_share_type": "RC_R",  # EEG muss beim Anlegen lokal/regional festlegen
         "gemeinschaft_id": _make_zp("D"),
     })
     eeg_id = eeg["id"]

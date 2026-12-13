@@ -602,7 +602,8 @@ export async function testSmtpAuth(token: string, eegId: string): Promise<{ ok: 
   return apiFetch<{ ok: boolean; error?: string }>(`/eegs/${eegId}/smtp-auth/test`, token, { method: "POST" });
 }
 
-// ECType/ShareType gegenüber dem Netzbetreiber (eegs.eda_share_type); "" = automatisch.
+// ECType/ShareType gegenüber dem Netzbetreiber (eegs.eda_share_type): RC_L lokale EEG,
+// RC_R regionale EEG; "" = noch nicht festgelegt (Alt-EEG, wird als RC_R gemeldet).
 export interface EdaShareTypeSettings {
   share_type: string;
   effective: string;
