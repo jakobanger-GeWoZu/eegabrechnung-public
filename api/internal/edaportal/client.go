@@ -9,8 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Fehlerarten. Die Meldungen sind für die Oberfläche gedacht und enthalten nie Token,
@@ -99,6 +101,9 @@ type Gemeinschaft struct {
 	PortalID string // {id} in den Pfaden
 	RC       string // RC/GC/CC-Nummer
 	ECID     string // 33-stellige Gemeinschafts-ID
+	// Name und Art (RC_L/RC_R), falls die Liste sie liefert (sonst leer).
+	Name string
+	Art  string
 }
 
 // Gemeinschaften listet alle Gemeinschaften, auf die das Konto Zugriff hat.
@@ -118,6 +123,8 @@ func (c *Client) Gemeinschaften(ctx context.Context) ([]Gemeinschaft, error) {
 			PortalID: textFeld(e, "id"),
 			RC:       strings.ToUpper(textFeld(e, "energy_community_id", "energyCommunityId", "name")),
 			ECID:     strings.ToUpper(textFeld(e, "ecid")),
+			Name:     gemeinschaftsName(e),
+			Art:      artAusFeldern(e),
 		}
 		if g.PortalID != "" {
 			out = append(out, g)
@@ -166,8 +173,15 @@ type PortalZaehlpunkt struct {
 	ECState    string // new, requested, accepted …
 	// Teilnehmer-Name (personenbezogen: nur anzeigen, nie protokollieren).
 	Teilnehmer string
+	// Teilnehmer-Daten, soweit das Portal sie liefert (für die Übernahme einer Gemeinschaft).
+	Person Teilnehmer
 	// Teilnahmefaktor-Verlauf (Prozent).
 	Faktoren []FaktorEintrag
+	// Standort des Zählpunkts, falls das Portal ihn liefert.
+	Strasse, Plz, Ort string
+	// Vom Netzbetreiber (ECMPList im Prozessmonitor): ConsentId und Anlagenart.
+	ConsentID string
+	Anlage    string
 }
 
 // FaktorEintrag ist ein Abschnitt im Verlauf des Teilnahmefaktors.
@@ -179,6 +193,13 @@ type FaktorEintrag struct {
 
 // GemeinschaftStamm sind die Stammdaten einer Gemeinschaft laut Portal.
 type GemeinschaftStamm struct {
+	// Name der Gemeinschaft, falls das Portal einen liefert (sonst leer; das Feld „name“
+	// ist die RC-Nummer).
+	Name string
+	// Art der EEG laut Portal: RC_L (lokal), RC_R (regional) oder "" (nicht geliefert).
+	Art string
+	// Verteilungsmodell laut ECMPList des Netzbetreibers: S, D oder "" (unbekannt).
+	DisModel    string
 	Zaehlpunkte []PortalZaehlpunkt
 }
 
@@ -191,7 +212,7 @@ func (c *Client) Zaehlpunkte(ctx context.Context, portalID string) ([]PortalZaeh
 	return st.Zaehlpunkte, nil
 }
 
-// Stammdaten liest die Zählpunkte der Gemeinschaft.
+// Stammdaten liest Name und Zählpunkte der Gemeinschaft.
 func (c *Client) Stammdaten(ctx context.Context, portalID string) (*GemeinschaftStamm, error) {
 	if !PortalIDGueltig(portalID) {
 		return nil, ErrNichtGefunden
@@ -200,16 +221,18 @@ func (c *Client) Stammdaten(ctx context.Context, portalID string) (*Gemeinschaft
 	if err := c.getJSON(ctx, c.APIBasis+fmt.Sprintf(pfadGemeinschaft, url.PathEscape(portalID)), &antwort); err != nil {
 		return nil, err
 	}
+	kopf := antwort
 	liste, ok := antwort["meterpoints"].([]any)
 	if !ok {
 		if d, ok2 := antwort["data"].(map[string]any); ok2 {
+			kopf = d
 			liste, ok = d["meterpoints"].([]any)
 		}
 	}
 	if !ok {
 		return nil, ErrPortalGeaendert
 	}
-	st := &GemeinschaftStamm{}
+	st := &GemeinschaftStamm{Name: gemeinschaftsName(kopf), Art: artAusFeldern(kopf)}
 	out := make([]PortalZaehlpunkt, 0, len(liste))
 	for _, roh := range liste {
 		e, ok := roh.(map[string]any)
@@ -225,6 +248,8 @@ func (c *Client) Stammdaten(ctx context.Context, portalID string) (*Gemeinschaft
 			p.Erzeuger = &b
 		}
 		p.Teilnehmer = teilnehmerName(e["participant"])
+		p.Person = teilnehmerDaten(e["participant"])
+		p.Strasse, p.Plz, p.Ort = zaehlpunktAdresse(e)
 		if h, ok := e["history"].([]any); ok {
 			for _, x := range h {
 				m, ok := x.(map[string]any)
@@ -547,6 +572,175 @@ func teilnehmerName(v any) string {
 			return name
 		}
 		return textFeld(t, "name", "displayName", "fullName")
+	}
+	return ""
+}
+
+// Teilnehmer sind die Daten eines Teilnehmers laut Portal. Der Aufbau des Objekts
+// „participant“ ist nicht belegt; gelesen werden übliche Feldnamen, auch in einem
+// verschachtelten „address“. Personenbezogen: nie protokollieren.
+type Teilnehmer struct {
+	Kennung  string // Kennung des Teilnehmers im Portal, falls vorhanden
+	Firma    string
+	Titel    string
+	Vorname  string
+	Nachname string
+	Email    string
+	Telefon  string
+	Strasse  string
+	Plz      string
+	Ort      string
+}
+
+// Leer meldet, ob gar nichts Brauchbares geliefert wurde.
+func (t Teilnehmer) Leer() bool {
+	return t.Firma == "" && t.Vorname == "" && t.Nachname == "" && t.Email == "" && t.Kennung == ""
+}
+
+func teilnehmerDaten(v any) Teilnehmer {
+	switch t := v.(type) {
+	case string:
+		return Teilnehmer{Nachname: strings.TrimSpace(t)}
+	case map[string]any:
+		p := Teilnehmer{
+			Kennung:  textFeld(t, "id", "participantId", "customerId", "customerNumber", "number"),
+			Firma:    textFeld(t, "companyName", "company", "organisation", "organization", "firmenname"),
+			Titel:    textFeld(t, "title", "academicTitle", "titel"),
+			Vorname:  textFeld(t, "firstName", "firstname", "givenName", "vorname"),
+			Nachname: textFeld(t, "lastName", "lastname", "familyName", "surname", "nachname"),
+			Email:    textFeld(t, "email", "mail", "emailAddress"),
+			Telefon:  textFeld(t, "phone", "phoneNumber", "telephone", "mobile", "telefon"),
+		}
+		if p.Firma == "" && p.Vorname == "" && p.Nachname == "" {
+			p.Nachname = textFeld(t, "name", "displayName", "fullName")
+		}
+		adr := t
+		for _, k := range []string{"address", "addressData", "adresse"} {
+			if m, ok := t[k].(map[string]any); ok {
+				adr = m
+				break
+			}
+		}
+		p.Strasse, p.Plz, p.Ort = adresseAus(adr)
+		if !strings.Contains(p.Email, "@") {
+			p.Email = ""
+		}
+		return p
+	}
+	return Teilnehmer{}
+}
+
+// adresseAus liest Straße (mit Hausnummer), PLZ und Ort aus einem Adress-Objekt.
+func adresseAus(adr map[string]any) (strasse, plz, ort string) {
+	strasse = textFeld(adr, "street", "streetName", "strasse", "addressLine1")
+	if nr := textFeld(adr, "houseNumber", "streetNumber", "housenumber", "hausnummer"); nr != "" && strasse != "" {
+		strasse += " " + nr
+	}
+	return strasse, textFeld(adr, "zip", "zipCode", "postalCode", "postcode", "plz"), textFeld(adr, "city", "town", "place", "ort")
+}
+
+// zaehlpunktAdresse liest den Standort eines Zählpunkts (nur aus einem eigenen
+// Adress-Objekt des Zählpunkts, nie aus dem Teilnehmer).
+func zaehlpunktAdresse(e map[string]any) (strasse, plz, ort string) {
+	for _, k := range []string{"address", "meterPointAddress", "location", "installationAddress", "adresse", "standort"} {
+		if m, ok := e[k].(map[string]any); ok {
+			return adresseAus(m)
+		}
+	}
+	return "", "", ""
+}
+
+// gemeinschaftsName sucht einen lesbaren Namen der Gemeinschaft (nicht die RC-Nummer).
+// Die Feldnamen sind nicht belegt; gelesen werden übliche, auch in einem verschachtelten
+// Objekt (z. B. "energyCommunity").
+func gemeinschaftsName(m map[string]any) string {
+	schluessel := []string{"title", "displayName", "display_name", "communityName", "community_name",
+		"energyCommunityName", "energy_community_name", "ecName", "ec_name", "fullName", "full_name",
+		"longName", "legalName", "companyName", "bezeichnung", "label", "description"}
+	for _, obj := range objekteFlach(m) {
+		for _, k := range schluessel {
+			v := textFeld(obj, k)
+			if v == "" || utf8.RuneCountInString(v) > 200 || keinName(v) {
+				continue
+			}
+			return v
+		}
+	}
+	return ""
+}
+
+// keinName: RC-Nummer, ECID oder Zählpunkt statt eines Namens.
+func keinName(v string) bool {
+	u := strings.ToUpper(strings.ReplaceAll(v, " ", ""))
+	return marktpartnerMuster.MatchString(u) || (strings.HasPrefix(u, "AT") && len(u) == 33 && !strings.ContainsAny(u, "-_."))
+}
+
+var marktpartnerMuster = regexp.MustCompile(`^(RC|GC|CC|PP|SC)[0-9]{4,}$`)
+
+// objekteFlach liefert das Objekt selbst und seine direkt verschachtelten Objekte
+// (eine Ebene, ohne Listen wie meterpoints).
+func objekteFlach(m map[string]any) []map[string]any {
+	out := []map[string]any{m}
+	for _, k := range []string{"energyCommunity", "energy_community", "community", "attributes", "details", "data"} {
+		if o, ok := m[k].(map[string]any); ok {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// artAusFeldern sucht, ob die Gemeinschaft lokal (RC_L) oder regional (RC_R) ist. Die
+// Feldnamen sind nicht belegt; erkannt werden Werte wie "RC_L"/"RC_R", "lokal"/"regional"
+// in Feldern, deren Name nach Art/Typ klingt, sowie Wahrheitswerte wie "isLocal".
+func artAusFeldern(m map[string]any) string {
+	for _, obj := range objekteFlach(m) {
+		for k, roh := range obj {
+			kl := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(k))
+			switch v := roh.(type) {
+			case bool:
+				switch kl {
+				case "islocal", "local", "lokal", "islokal":
+					if v {
+						return "RC_L"
+					}
+					return "RC_R"
+				case "isregional", "regional":
+					if v {
+						return "RC_R"
+					}
+					return "RC_L"
+				}
+			case string:
+				if a := artAusText(v); a != "" {
+					if a == "RC_L" || a == "RC_R" {
+						if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(v)), "RC_") || artSchluessel(kl) {
+							return a
+						}
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func artSchluessel(kl string) bool {
+	for _, t := range []string{"type", "typ", "share", "art", "scope", "area", "region", "kind", "level", "category", "kategorie", "variant"} {
+		if strings.Contains(kl, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// artAusText übersetzt einen Wert in RC_L/RC_R ("" = nicht erkannt).
+func artAusText(v string) string {
+	u := strings.ToUpper(strings.NewReplacer(" ", "", "-", "", "_", "").Replace(strings.TrimSpace(v)))
+	switch u {
+	case "RCL", "LOCAL", "LOKAL", "LOKALE", "LOKALEEEG", "LOCALEEG", "LOCALEC", "LOKALEEG":
+		return "RC_L"
+	case "RCR", "REGIONAL", "REGIONALE", "REGIONALEEEG", "REGIONALEEG", "REGIONALEC":
+		return "RC_R"
 	}
 	return ""
 }
