@@ -49,6 +49,12 @@ Wichtigste Felder des Signals: `frei_kw_90` (Zusage für dieses Gerät in kW), `
 Live-Daten werden in Stufe 1 nur gespeichert (ein Wert je Gerät und Viertelstunde, 90 Tage).
 In die Prognose der laufenden Viertelstunde fließen sie erst in Stufe 2 ein.
 
+## Testdaten
+
+`docker compose exec eegabrechnung-api ./echtzeit-testdaten` legt die EEG „Echtzeit-Test“
+mit 11 erfundenen Mitgliedern und 150 Tagen Viertelstundenwerten an, die zum echten Wetter
+passen, und schaltet die Funktion dort ein. Nur für Testumgebungen.
+
 ## Grenzen von Stufe 1
 
 - Braucht etwa drei Wochen Viertelstundenwerte; darunter gibt es keine Aussage.
