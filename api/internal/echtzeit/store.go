@@ -351,11 +351,12 @@ func (s *speicher) geraet(ctx context.Context, id uuid.UUID) (Geraet, error) {
 		 WHERE g.id = $1 AND g.revoked_at IS NULL`, id))
 }
 
-// geraetPerToken findet ein aktives Gerät einer EEG, deren Funktion eingeschaltet ist.
+// geraetPerToken findet ein aktives Gerät eines nicht ausgetretenen Mitglieds einer EEG, deren Funktion eingeschaltet ist.
 func (s *speicher) geraetPerToken(ctx context.Context, token string) (Geraet, error) {
 	return scanGeraet(s.db.QueryRow(ctx, `
 		SELECT `+geraetSpalten+` FROM echtzeit_geraete g JOIN echtzeit_einstellungen e ON e.eeg_id = g.eeg_id
-		 WHERE g.token_hash = $1 AND g.revoked_at IS NULL AND e.enabled`, TokenHash(token)))
+		 WHERE g.token_hash = $1 AND g.revoked_at IS NULL AND e.enabled
+		   AND EXISTS (SELECT 1 FROM members m WHERE m.id = g.member_id AND m.status <> 'INACTIVE')`, TokenHash(token)))
 }
 
 func (s *speicher) geraete(ctx context.Context, eegID uuid.UUID, memberID *uuid.UUID) ([]Geraet, error) {

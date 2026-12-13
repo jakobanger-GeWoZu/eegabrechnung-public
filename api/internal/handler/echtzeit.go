@@ -160,7 +160,7 @@ func (h *EchtzeitHandler) GetAdmin(w http.ResponseWriter, r *http.Request) {
 
 // PutAdmin handles PUT /api/v1/eegs/{eegID}/echtzeit — {"enabled": bool, "lat": 48.2|null, "lon": 16.4|null}.
 func (h *EchtzeitHandler) PutAdmin(w http.ResponseWriter, r *http.Request) {
-	_, eeg, ok := requireEEGAccess(w, r, h.eegRepo)
+	_, eeg, ok := requireAdminEEGAccess(w, r, h.eegRepo)
 	if !ok {
 		return
 	}
@@ -202,7 +202,7 @@ func (h *EchtzeitHandler) berechneImHintergrund(eegID uuid.UUID) {
 
 // PostBerechnen handles POST /api/v1/eegs/{eegID}/echtzeit/berechnen — rechnet sofort neu.
 func (h *EchtzeitHandler) PostBerechnen(w http.ResponseWriter, r *http.Request) {
-	_, eeg, ok := requireEEGAccess(w, r, h.eegRepo)
+	_, eeg, ok := requireAdminEEGAccess(w, r, h.eegRepo)
 	if !ok {
 		return
 	}
@@ -220,7 +220,7 @@ func (h *EchtzeitHandler) PostBerechnen(w http.ResponseWriter, r *http.Request) 
 
 // DeleteAdminGeraet handles DELETE /api/v1/eegs/{eegID}/echtzeit/geraete/{geraetID} — Zugang sperren.
 func (h *EchtzeitHandler) DeleteAdminGeraet(w http.ResponseWriter, r *http.Request) {
-	_, eeg, ok := requireEEGAccess(w, r, h.eegRepo)
+	_, eeg, ok := requireAdminEEGAccess(w, r, h.eegRepo)
 	if !ok {
 		return
 	}
@@ -368,10 +368,6 @@ func (h *EchtzeitHandler) GetSignal(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
-	if h.GeraeteLimit != nil && !h.GeraeteLimit.Allow(echtzeit.TokenHash(token)) {
-		jsonError(w, "too many requests", http.StatusTooManyRequests)
-		return
-	}
 	s, err := h.dienst.SignalPerToken(r.Context(), token)
 	switch {
 	case errors.Is(err, echtzeit.ErrNichtGefunden):
@@ -390,10 +386,6 @@ func (h *EchtzeitHandler) PostLive(w http.ResponseWriter, r *http.Request) {
 	token := bearer(r)
 	if token == "" {
 		jsonError(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if h.GeraeteLimit != nil && !h.GeraeteLimit.Allow(echtzeit.TokenHash(token)) {
-		jsonError(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
 	if h.GeraeteLimit != nil && !h.GeraeteLimit.Allow(echtzeit.TokenHash(token)) {
