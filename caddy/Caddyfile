@@ -5,6 +5,11 @@
 {$EEG_DOMAIN:localhost} {
     # Serve the Next.js frontend
     handle /* {
-        reverse_proxy eegabrechnung-web:3000
+        reverse_proxy eegabrechnung-web:3000 {
+            # Besucher-Adresse selbst setzen, vom Besucher mitgeschickte Werte verwerfen
+            # (web/lib/client-ip.ts liest CF-Connecting-IP und X-Real-IP zuerst).
+            header_up X-Real-IP {remote_host}
+            header_up -CF-Connecting-IP
+        }
     }
 }
