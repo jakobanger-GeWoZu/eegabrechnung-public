@@ -121,6 +121,8 @@ func TestBillingPipeline(t *testing.T) {
 		"netzbetreiber":   "AT009999",
 		"name":            "Vergleichs-EEG",
 		"energy_price":    0.12,
+		// Typ EEG (Standard) braucht lokal oder regional.
+		"eda_share_type": "RC_R",
 	}
 	createJSON, _ := json.Marshal(createBody)
 

@@ -9376,6 +9376,10 @@
                 "eda_netzbetreiber_id": {
                     "type": "string"
                 },
+                "eda_share_type": {
+                    "description": "EdaShareType nur beim Anlegen: RC_L (lokale EEG) oder RC_R (regionale EEG),\nfür eine EEG Pflicht, für alle anderen Typen leer. Später nur über\nPUT /eegs/{eegID}/eda-share-type änderbar; PUT /eegs/{eegID} ignoriert es.",
+                    "type": "string"
+                },
                 "eda_smtp_from": {
                     "type": "string"
                 },

@@ -91,6 +91,7 @@ def test_eeg(api: APIClient) -> dict:
     eeg = api.create_eeg({
         "name": f"[AUTOTEST] Test-EEG {suffix}",
         "netzbetreiber": "Testnetz GmbH",
+        "eda_share_type": "RC_R",  # EEG muss beim Anlegen lokal/regional festlegen
         "gemeinschaft_id": TEST_GEMEINSCHAFT_ID,
         "energy_price": 0.12,
         "producer_price": 0.08,
