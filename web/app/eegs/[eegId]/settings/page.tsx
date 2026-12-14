@@ -12,6 +12,7 @@ import { parseDecimalInput } from "@/lib/decimal-input";
 import { DeleteEEGSection } from "@/components/delete-eeg-section";
 import LogoUpload from "./LogoUpload";
 import NowcastFreigabe from "./NowcastFreigabe";
+import EdaPortalZugang from "./EdaPortalZugang";
 import { getLoadPeakSettings, listPortalExtensions, updateLoadPeakSettings } from "@/lib/api";
 import PortalExtensions from "./PortalExtensions";
 import InvoiceDesignPreview from "./InvoiceDesignPreview";
@@ -32,6 +33,7 @@ const TABS = [
   { key: "email", label: "Rechnungs-E-Mail" },
   { key: "sepa", label: "SEPA" },
   { key: "eda", label: "EDA" },
+  { key: "eda-portal", label: "EDA-Portal" },
   { key: "onboarding", label: "Onboarding" },
   { key: "abrechnung", label: "Auto-Abrechnung" },
   { key: "luecken", label: "Lücken-Alarm" },
@@ -144,6 +146,11 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
   }));
 
   const nowcast = await getNowcastStammdaten(session.accessToken!, eegId).catch(() => null);
+  // EDA-Portal-Abruf: eigener Reiter, nur wenn die API ihn kennt (EDA_PORTAL_ENABLED=true).
+  const edaPortal = await fetch(`${process.env.API_INTERNAL_URL || "http://localhost:8080"}/api/v1/eegs/${eegId}/eda-portal`, {
+    headers: { Authorization: `Bearer ${session.accessToken}` },
+    cache: "no-store",
+  }).then((r) => r.status !== 404).catch(() => false);
   const nowcastFreigabe =
     activeTab === "nowcast" ? await getNowcastFreigabe(session.accessToken!, eegId).catch(() => null) : null;
   let portalExtensions: Awaited<ReturnType<typeof listPortalExtensions>> | null = null;
@@ -407,7 +414,7 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
 
       {/* Tab bar */}
       <div className="flex gap-1 mb-6 border-b border-slate-200">
-        {TABS.filter((tab) => tab.key !== "nowcast" || nowcast).map((tab) => (
+        {TABS.filter((tab) => (tab.key !== "nowcast" || nowcast) && (tab.key !== "eda-portal" || edaPortal)).map((tab) => (
           <Link
             key={tab.key}
             href={tabHref(tab.key)}
@@ -422,6 +429,8 @@ export default async function EEGSettingsPage({ params, searchParams }: Props) {
         ))}
       </div>
 
+      {/* Der Reiter EDA-Portal hat kein Feld im großen Formular, nur den eigenen Zugang darunter. */}
+      {activeTab !== "eda-portal" && (
       <form action={saveSettings} className={activeTab === "rechnungsdesign" ? "max-w-5xl space-y-6" : "max-w-2xl space-y-6"}>
         {/* Hidden field to track active tab */}
         <input type="hidden" name="_tab" value={activeTab} />
@@ -1962,6 +1971,9 @@ Set-CASMailbox -Identity "rechnung@beispiel.at" -SmtpClientAuthenticationDisable
           </div>
         )}
       </form>
+      )}
+
+      {activeTab === "eda-portal" && <EdaPortalZugang eegId={eegId} istAdmin={session.role === "admin"} />}
 
       {activeTab === "nowcast" && nowcast && (
         <NowcastFreigabe eegId={eegId} status={nowcastFreigabe} istAdmin={session.role === "admin"} />
