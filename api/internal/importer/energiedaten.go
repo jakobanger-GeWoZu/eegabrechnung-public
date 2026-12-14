@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // IANA-Zeitzonen eingebettet (Alpine-Container hat keine)
 
 	"github.com/lutzerb/eegabrechnung/internal/domain"
 	"github.com/xuri/excelize/v2"
@@ -308,15 +309,18 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 
 	// Step 7: parse data rows
 	var result []domain.EnergyRow
+	var prevTs time.Time // letzter Zeitpunkt dieses Blatts, für die doppelte Stunde im Oktober
 	for i := dataStartIdx; i < len(rows); i++ {
 		row := rows[i]
 		if len(row) == 0 {
 			continue
 		}
-		ts, err := parseDateTime(strings.TrimSpace(row[0]))
+		wall, err := parseDateTime(strings.TrimSpace(row[0]))
 		if err != nil {
 			continue // skip summary/header rows mixed in
 		}
+		ts := viennaInstant(wall, prevTs)
+		prevTs = ts
 
 		paddedRow := padRow(row)
 		for meter, mc := range meterColMap {
@@ -369,7 +373,9 @@ func parseEnergieDatenSheet(rows [][]string) ([]domain.EnergyRow, error) {
 	return result, nil
 }
 
-// parseDateTime parses timestamps in multiple formats.
+// parseDateTime liest die Uhrzeit einer Datenzeile, wie sie im Blatt steht
+// (Wanduhrzeit). Der Rückgabewert trägt nur Datum und Uhrzeit; die Zone (UTC) ist ein
+// Platzhalter. Erst viennaInstant macht daraus den echten Zeitpunkt.
 func parseDateTime(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
 	formats := []string{
@@ -386,6 +392,46 @@ func parseDateTime(s string) (time.Time, error) {
 		}
 	}
 	return time.Time{}, fmt.Errorf("cannot parse %q as datetime", s)
+}
+
+// importLoc ist die Zeitzone der Netzbetreiber-Exporte aus dem EDA-Portal.
+var importLoc = func() *time.Location {
+	loc, err := time.LoadLocation("Europe/Vienna")
+	if err != nil {
+		panic("importer: Zeitzone Europe/Vienna nicht verfügbar: " + err.Error())
+	}
+	return loc
+}()
+
+// viennaInstant macht aus einer Wanduhrzeit des EDA-Portal-Exports (Wiener Ortszeit,
+// Beginn der Viertelstunde) den echten Zeitpunkt. Früher wurde die Wanduhrzeit als UTC
+// gespeichert; dadurch lagen alle Excel-Werte 1–2 Stunden zu spät, und EDA-Werte für
+// dieselbe Viertelstunde landeten auf einem anderen Zeitpunkt (doppelt gezählt).
+//
+// Bei der Umstellung auf Winterzeit gibt es 02:00–02:45 zweimal. Die Zeilen stehen in
+// zeitlicher Reihenfolge, deshalb gilt: Ist die Sommerzeit-Lesart nicht später als die
+// vorige Zeile (prev), ist es das zweite Vorkommen (Winterzeit). Ohne vorige Zeile oder
+// bei nur einem Vorkommen im Blatt bleibt es die erste (Sommerzeit). Uhrzeiten, die es
+// bei der Umstellung auf Sommerzeit nicht gibt, verschiebt time.Date nach vorne.
+func viennaInstant(wall, prev time.Time) time.Time {
+	const layout = "2006-01-02 15:04:05"
+	want := wall.Format(layout)
+	base := time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), wall.Second(), 0, time.UTC)
+	var cands []time.Time
+	for _, offset := range []time.Duration{2 * time.Hour, time.Hour} { // MESZ, dann MEZ
+		c := base.Add(-offset)
+		if c.In(importLoc).Format(layout) == want {
+			cands = append(cands, c.In(importLoc))
+		}
+	}
+	switch {
+	case len(cands) == 0:
+		return time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), wall.Second(), 0, importLoc)
+	case len(cands) == 2 && !prev.IsZero() && !cands[0].After(prev):
+		return cands[1]
+	default:
+		return cands[0]
+	}
 }
 
 func padRow(row []string) []string {

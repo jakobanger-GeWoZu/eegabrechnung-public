@@ -14,6 +14,12 @@ DIR=api/internal/db/migrations
 BASE_REF="${BASE_REF:-}"
 fail=0
 
+# Kern-Migrationen aus dem Original (lutzerb), die beim Abgleich mit einem kleineren Zeitstempel
+# als unsere eigenen hereinkommen. Sie werden nicht umbenannt (sonst Konflikt beim nächsten
+# Abgleich), sondern durch eine Nachzieh-Migration mit späterem Zeitstempel abgesichert.
+# Nur Einträge mit nachweislicher Nachzieh-Migration hier aufnehmen.
+KERN_NACHGEZOGEN="20261201100000 20261203100000"  # → 20261203160000_kern_nachzug_smtp_oauth_eda_transport
+
 dups=$(ls "$DIR" | grep '\.up\.sql$' | sed -E 's/^([0-9]+)_.*/\1/' | sort | uniq -d)
 [ -z "$dups" ] || { echo "FEHLER: doppelte Versionsnummern: $dups"; fail=1; }
 
@@ -25,6 +31,8 @@ if [ -n "$BASE_REF" ]; then
     [ -f "${f%.up.sql}.down.sql" ] || { echo "FEHLER: $name hat keine .down.sql"; fail=1; }
     if ! [[ "$v" =~ ^[0-9]{14}$ ]]; then
       echo "FEHLER: $name – neue Migrationen brauchen einen Zeitstempel (YYYYMMDDHHMMSS_name), z. B. $(date -u +%Y%m%d%H%M%S)_name.up.sql"; fail=1
+    elif [ "$v" -le "$base_max" ] && [[ " $KERN_NACHGEZOGEN " == *" $v "* ]]; then
+      echo "Hinweis: $name ist älter als $BASE_REF ($base_max), stammt aber aus dem Kern und ist nachgezogen"
     elif [ "$v" -le "$base_max" ]; then
       echo "FEHLER: $name ist nicht größer als die höchste Version auf $BASE_REF ($base_max) – umbenennen (sonst wird sie auf bestehenden Datenbanken still übersprungen)"; fail=1
     fi
