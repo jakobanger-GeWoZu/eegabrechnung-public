@@ -74,6 +74,32 @@ Endpunkte unter `/api/v1/public/` sind ohne Authentifizierung erreichbar. Das Mi
 `POST /restore` überschreibt alle bestehenden Daten des EEGs in einer Transaktion. Vorher unbedingt ein Backup anlegen.
 </div>
 
+### EEG anlegen (`POST /api/v1/eegs`)
+
+Pflichtfelder: `name`, `gemeinschaft_typ` (`EEG`, `GEA`, `BEG`, `P2P` oder `EVA`; fehlt es, gilt `EEG`), `netzbetreiber` (außer bei BEG, P2P, EVA) und bei Typ `EEG` zusätzlich `eda_share_type`:
+
+| `eda_share_type` | Bedeutung |
+|---|---|
+| `"RC_L"` | lokale EEG |
+| `"RC_R"` | regionale EEG |
+| `""` oder weglassen | nur bei GEA, BEG, P2P und EVA erlaubt (der Wert folgt dort aus dem Typ) |
+
+Fehlt `eda_share_type` bei einer EEG oder steht ein anderer Wert darin, antwortet die API mit `400`. Ebenso, wenn es bei einem anderen Typ gesetzt ist. Einen Standardwert gibt es bewusst nicht, weil der Wert an den Netzbetreiber gemeldet wird.
+
+```json
+{
+  "name": "Sonnenstrom Mustertal",
+  "gemeinschaft_typ": "EEG",
+  "eda_share_type": "RC_R",
+  "gemeinschaft_id": "AT00999900000RC100000000000000001",
+  "eda_marktpartner_id": "RC100000",
+  "netzbetreiber": "Netz Niederösterreich GmbH",
+  "eda_netzbetreiber_id": "AT008100"
+}
+```
+
+Später ändern: `GET`/`PUT /api/v1/eegs/{eegId}/eda-share-type` mit `{"share_type": "RC_L"}` bzw. `"RC_R"` (nur Typ EEG). `PUT /api/v1/eegs/{eegId}` ignoriert `eda_share_type`.
+
 ---
 
 ## Mitglieder
